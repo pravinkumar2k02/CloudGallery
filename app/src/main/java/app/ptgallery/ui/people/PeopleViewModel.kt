@@ -1,0 +1,142 @@
+package app.ptgallery.ui.people
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.ptgallery.backup.work.BackupScheduler
+import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.data.db.PtgDatabase
+import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.faces.FaceIndexer
+import app.ptgallery.faces.PeopleRepository
+import app.ptgallery.faces.PersonSummary
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class PeopleUiState(
+    val loading: Boolean = true,
+    val disclosureAccepted: Boolean = false,
+    val enabled: Boolean = false,
+    val chargingOnly: Boolean = true,
+    val idleOnly: Boolean = false,
+    val includeInCatalog: Boolean = true,
+    val people: List<PersonSummary> = emptyList(),
+    val media: Map<String, LocalMediaEntity> = emptyMap(),
+    val indexed: Int = 0,
+    val total: Int = 0,
+    val faceCount: Int = 0,
+    val message: String? = null,
+)
+
+@HiltViewModel
+class PeopleViewModel @Inject constructor(
+    private val repository: PeopleRepository,
+    private val indexer: FaceIndexer,
+    private val settings: SettingsStore,
+    private val scheduler: BackupScheduler,
+    database: PtgDatabase,
+) : ViewModel() {
+
+    private val message = MutableStateFlow<String?>(null)
+
+    private val progress = combine(
+        database.localMedia().observeFaceIndexedCount(indexer.modelId),
+        database.localMedia().observeAvailable(),
+        database.faces().observeFaceCount(),
+    ) { indexed, items, faces -> Triple(indexed, items, faces) }
+
+    val state: StateFlow<PeopleUiState> = combine(
+        settings.settings, repository.observePeople(), progress, message,
+    ) { current, people, (indexed, items, faces), text ->
+        PeopleUiState(
+            loading = false,
+            disclosureAccepted = current.faceDisclosureAccepted,
+            enabled = current.faceGroupingEnabled,
+            chargingOnly = current.faceIndexChargingOnly,
+            idleOnly = current.faceIndexIdleOnly,
+            includeInCatalog = current.includePeopleInCatalog,
+            people = people,
+            media = items.associateBy { it.mediaKey },
+            indexed = indexed,
+            total = items.size,
+            faceCount = faces,
+            message = text,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleUiState())
+
+    fun messageShown() {
+        message.value = null
+    }
+
+    private fun action(success: String? = null, block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+                if (success != null) message.value = success
+            } catch (_: IllegalArgumentException) {
+                message.value = "That change isn't possible. For a split, leave at least one face in the group."
+            } catch (_: IllegalStateException) {
+                message.value = "That group has changed. Try again."
+            }
+        }
+    }
+
+    private suspend fun schedule() {
+        val current = settings.current()
+        if (current.faceGroupingEnabled) scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly)
+    }
+
+    fun acceptDisclosureAndEnable() = action {
+        settings.update { it.copy(faceDisclosureAccepted = true, faceGroupingEnabled = true) }
+        schedule()
+    }
+
+    fun setEnabled(enabled: Boolean) = action {
+        settings.update { it.copy(faceGroupingEnabled = enabled) }
+        if (enabled) schedule() else scheduler.cancelFaceIndex()
+    }
+
+    fun setConstraints(chargingOnly: Boolean, idleOnly: Boolean) = action {
+        settings.update { it.copy(faceIndexChargingOnly = chargingOnly, faceIndexIdleOnly = idleOnly) }
+        schedule()
+    }
+
+    fun setIncludeInCatalog(include: Boolean) = action {
+        settings.update { it.copy(includePeopleInCatalog = include, catalogDirty = it.catalogDirty || it.cloudBackupEnabled) }
+    }
+
+    fun rename(personId: Long, name: String) = action { repository.rename(personId, name) }
+
+    fun setHidden(personId: Long, hidden: Boolean) =
+        action(if (hidden) "Group hidden" else "Group shown") { repository.setHidden(personId, hidden) }
+
+    fun merge(targetId: Long, sources: List<Long>) = action("Groups merged") { repository.merge(targetId, sources) }
+
+    fun split(personId: Long, faceIds: Set<Long>) = action("Moved to a new group") { repository.split(personId, faceIds) }
+
+    fun removeFaces(personId: Long, faceIds: Set<Long>) =
+        action("Removed from this person") { repository.removeFaces(personId, faceIds) }
+
+    fun delete(personId: Long) = action("Group and its face data deleted. Photos are unchanged.") {
+        repository.delete(personId)
+    }
+
+    fun deleteAllFaceData() = action("All face data deleted. Photos are unchanged.") {
+        scheduler.cancelFaceIndex()
+        settings.update { it.copy(faceGroupingEnabled = false) }
+        repository.deleteAllFaceData()
+    }
+
+    fun regroup() = action("Groups rebuilt; your corrections were kept") { indexer.regroup() }
+
+    /** Erases the index, including names and corrections, then analyses everything again. */
+    fun rebuildIndex() = action("Rebuilding the face index") {
+        repository.deleteAllFaceData()
+        schedule()
+    }
+}

@@ -1,0 +1,137 @@
+package app.ptgallery.data.settings
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import app.ptgallery.common.backup.ConditionSettings
+import app.ptgallery.common.backup.NetworkPolicySettings
+import app.ptgallery.common.security.LockTimeout
+import app.ptgallery.common.backup.BackupMode
+import java.io.IOException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+enum class DuplicatePolicy { SKIP, KEEP_BOTH, REPLACE }
+
+/** Preferences only. Secrets are never stored here; see SecretStore. */
+@Serializable
+data class AppSettings(
+    val onboardingComplete: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dynamicColor: Boolean = true,
+
+    /** Set once encryption is configured and, for recoverable mode, the recovery key is confirmed. */
+    val cloudBackupEnabled: Boolean = false,
+    val autoBackupNewMedia: Boolean = true,
+    val periodicBackup: Boolean = true,
+    /** Albums included in automatic backup; empty means every album. */
+    val autoBackupBucketIds: Set<String> = emptySet(),
+    val queuePaused: Boolean = false,
+
+    val backupMode: BackupMode = BackupMode.WIFI_ONLY,
+    val allowMeteredWifi: Boolean = false,
+    val allowRoaming: Boolean = false,
+    val pauseOnMobile: Boolean = false,
+    val manualMayUseMobile: Boolean = false,
+    val mobileItemLimitMb: Int = 0,
+    val mobileDailyLimitMb: Int = 0,
+    val mobileWarningAcknowledged: Boolean = false,
+
+    val chargingOnly: Boolean = false,
+    val minimumBatteryPercent: Int = 15,
+    val pauseInBatterySaver: Boolean = true,
+    val pauseWhenHot: Boolean = true,
+
+    val faceDisclosureAccepted: Boolean = false,
+    val faceGroupingEnabled: Boolean = false,
+    val faceIndexChargingOnly: Boolean = true,
+    val faceIndexIdleOnly: Boolean = false,
+    val includePeopleInCatalog: Boolean = true,
+
+    val appLockEnabled: Boolean = false,
+    val lockTimeout: LockTimeout = LockTimeout.ON_BACKGROUND,
+    val allowDeviceCredential: Boolean = true,
+    val requireAuthForRestore: Boolean = false,
+    val blockScreenshots: Boolean = true,
+
+    val destinationChatId: Long = 0,
+    val destinationTitle: String = "",
+    val destinationIsSavedMessages: Boolean = true,
+
+    val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.SKIP,
+    val removeLocationOnExport: Boolean = false,
+
+    // Operational state
+    val telegramWasAuthorized: Boolean = false,
+    val floodWaitUntilMs: Long = 0,
+    val mobileUsageDay: Long = 0,
+    val mobileUsageBytes: Long = 0,
+    val lastSuccessfulBackupMs: Long = 0,
+    val lastScanMs: Long = 0,
+    val initialBackupDone: Boolean = false,
+    val catalogDirty: Boolean = false,
+    /** Largest upload part, lowered if Telegram rejects a size. 0 = default. */
+    val partSizeCapBytes: Long = 0,
+) {
+    val networkPolicy: NetworkPolicySettings
+        get() = NetworkPolicySettings(
+            mode = backupMode,
+            allowMeteredWifi = allowMeteredWifi,
+            allowRoaming = allowRoaming,
+            pauseOnMobile = pauseOnMobile,
+            manualMayUseMobile = manualMayUseMobile,
+            mobileItemLimitBytes = mobileItemLimitMb.takeIf { it > 0 }?.let { it * MB },
+            mobileDailyLimitBytes = mobileDailyLimitMb.takeIf { it > 0 }?.let { it * MB },
+        )
+
+    val conditions: ConditionSettings
+        get() = ConditionSettings(chargingOnly, minimumBatteryPercent, pauseInBatterySaver, pauseWhenHot)
+
+    fun mobileBytesOn(epochDay: Long): Long = if (mobileUsageDay == epochDay) mobileUsageBytes else 0
+
+    companion object {
+        const val MB = 1024L * 1024
+    }
+}
+
+interface SettingsStore {
+    val settings: Flow<AppSettings>
+    suspend fun current(): AppSettings
+    suspend fun update(transform: (AppSettings) -> AppSettings)
+}
+
+/** One versioned JSON document in Preferences DataStore: atomic updates, tolerant of new fields. */
+class DataStoreSettings(private val store: DataStore<Preferences>) : SettingsStore {
+    private val key = stringPreferencesKey("settings_v1")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    override val settings: Flow<AppSettings> = store.data
+        .catch { if (it is IOException) emit(androidx.datastore.preferences.core.emptyPreferences()) else throw it }
+        .map { decode(it[key]) }
+        .distinctUntilChanged()
+
+    override suspend fun current(): AppSettings = settings.first()
+
+    override suspend fun update(transform: (AppSettings) -> AppSettings) {
+        store.edit { prefs ->
+            prefs[key] = json.encodeToString(AppSettings.serializer(), transform(decode(prefs[key])))
+        }
+    }
+
+    /** Unreadable settings fall back to defaults: cloud backup off and mobile data never used. */
+    private fun decode(text: String?): AppSettings = text?.let {
+        runCatching { json.decodeFromString(AppSettings.serializer(), it) }.getOrNull()
+    } ?: AppSettings()
+}

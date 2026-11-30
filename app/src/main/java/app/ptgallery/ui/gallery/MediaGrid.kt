@@ -1,0 +1,210 @@
+package app.ptgallery.ui.gallery
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.outlined.Circle
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import app.ptgallery.common.gallery.TimelineGrouper
+import app.ptgallery.common.gallery.TimelineGrouping
+import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.MediaKind
+import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.ui.common.ErrorText
+import app.ptgallery.ui.common.Formats
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import java.time.ZoneId
+
+/**
+ * A lazy, adaptive grid with optional date sections. Columns follow the window width, so
+ * the same layout works on phones, foldables and tablets.
+ */
+@Composable
+fun MediaGrid(
+    items: List<LocalMediaEntity>,
+    grouping: TimelineGrouping?,
+    selection: Set<String>,
+    onOpen: (LocalMediaEntity) -> Unit,
+    onToggle: (String) -> Unit,
+    onToggleAll: (List<String>) -> Unit,
+    modifier: Modifier = Modifier,
+    state: LazyGridState = rememberLazyGridState(),
+    contentPadding: PaddingValues = PaddingValues(),
+    header: (@Composable () -> Unit)? = null,
+) {
+    val sections = remember(items, grouping) {
+        grouping?.let { TimelineGrouper.group(items, it, ZoneId.systemDefault()) { item -> item.takenAtMs } }
+    }
+    val selecting = selection.isNotEmpty()
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(minSize = 104.dp),
+        state = state,
+        modifier = modifier.fillMaxSize().testTag("media-grid"),
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (header != null) item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
+        if (sections == null) {
+            items(items, key = { it.mediaKey }) { MediaTile(it, it.mediaKey in selection, selecting, onOpen, onToggle) }
+        } else {
+            sections.forEach { section ->
+                item(key = "s:${section.start}", span = { GridItemSpan(maxLineSpan) }) {
+                    val title = Formats.sectionTitle(section.start, grouping!!)
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                        if (selecting) {
+                            TextButton(onClick = { onToggleAll(section.items.map { it.mediaKey }) }) {
+                                val all = section.items.all { it.mediaKey in selection }
+                                Text(if (all) "Deselect all" else "Select all")
+                            }
+                        }
+                    }
+                }
+                items(section.items, key = { it.mediaKey }) {
+                    MediaTile(it, it.mediaKey in selection, selecting, onOpen, onToggle)
+                }
+            }
+        }
+    }
+}
+
+private data class Badge(val icon: ImageVector, val label: String)
+
+private fun badgeFor(item: LocalMediaEntity): Badge? = when {
+    item.excluded -> Badge(Icons.Default.Block, "Excluded from backup")
+    item.status.hasRemoteCopy -> Badge(Icons.Default.CloudDone, ErrorText.status(item.status))
+    item.status.isActive -> Badge(Icons.Default.CloudUpload, ErrorText.status(item.status))
+    item.status.isFailed -> Badge(Icons.Default.ErrorOutline, ErrorText.status(item.status))
+    item.status == BackupStatus.PAUSED -> Badge(Icons.Default.Pause, ErrorText.status(item.status))
+    item.status == BackupStatus.QUEUED || item.status.isWaiting -> Badge(Icons.Default.Schedule, ErrorText.status(item.status))
+    item.status == BackupStatus.REMOTE_DELETED -> Badge(Icons.Default.CloudOff, ErrorText.status(item.status))
+    else -> null
+}
+
+@Composable
+private fun MediaTile(
+    item: LocalMediaEntity,
+    selected: Boolean,
+    selecting: Boolean,
+    onOpen: (LocalMediaEntity) -> Unit,
+    onToggle: (String) -> Unit,
+) {
+    val badge = badgeFor(item)
+    val description = buildString {
+        append(if (item.kind == MediaKind.VIDEO) "Video, ${Formats.duration(item.durationMs)}, " else "Photo, ")
+        append(Formats.dateTime(item.takenAtMs))
+        if (item.favorite) append(", favorite")
+        append(", ")
+        append(badge?.label ?: "Not backed up")
+    }
+    Box(
+        Modifier
+            .aspectRatio(1f)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .testTag("tile-${item.mediaKey}")
+            .combinedClickable(
+                onClickLabel = if (selecting) "Toggle selection" else "Open",
+                onLongClickLabel = "Select",
+                onLongClick = { onToggle(item.mediaKey) },
+                onClick = { if (selecting) onToggle(item.mediaKey) else onOpen(item) },
+            )
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                if (selecting) this.selected = selected
+            },
+    ) {
+        val context = LocalContext.current
+        AsyncImage(
+            model = remember(item.uri, item.dateModifiedSec) {
+                ImageRequest.Builder(context).data(item.uri)
+                    .memoryCacheKey("${item.uri}@${item.dateModifiedSec}").size(THUMBNAIL_PX).build()
+            },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().padding(if (selected) 10.dp else 0.dp)
+                .clip(RoundedCornerShape(if (selected) 12.dp else 0.dp)),
+        )
+        if (item.kind == MediaKind.VIDEO) {
+            Row(
+                Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(8.dp)).background(Scrim)
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
+                Text(Formats.duration(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        if (item.favorite) TileIcon(Icons.Default.Favorite, Modifier.align(Alignment.BottomStart))
+        if (badge != null) TileIcon(badge.icon, Modifier.align(Alignment.BottomEnd))
+        if (selecting) {
+            Icon(
+                if (selected) Icons.Default.CheckCircle else Icons.Outlined.Circle,
+                contentDescription = null,
+                modifier = Modifier.align(Alignment.TopStart).padding(4.dp).size(24.dp)
+                    .background(if (selected) Color.White else Color.Transparent, CircleShape),
+                tint = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TileIcon(icon: ImageVector, modifier: Modifier) {
+    Box(modifier.padding(4.dp).background(Scrim, CircleShape).padding(3.dp)) {
+        Icon(icon, contentDescription = null, Modifier.size(14.dp), tint = Color.White)
+    }
+}
+
+private val Scrim = Color.Black.copy(alpha = 0.55f)
+private const val THUMBNAIL_PX = 320

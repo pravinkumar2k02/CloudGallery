@@ -1,0 +1,25 @@
+# Copy to local.properties (which is git-ignored) and fill in your own values.
+
+# Path to your Android SDK (Android Studio writes this automatically).
+# In .properties files write the drive colon as \: (Android Studio does this itself).
+sdk.dir=C\:/Users/YOUR_USER/AppData/Local/Android/Sdk
+
+# Optional. Telegram API credentials from https://my.telegram.org (see TELEGRAM_SETUP.md).
+# Leave blank to type them into the in-app setup screen instead.
+telegram_api_id=
+telegram_api_hash=
+
+# Optional. Keep build output outside a cloud-synced folder.
+# ptg.buildDir=C\:/Users/YOUR_USER/AppData/Local/Temp/ptg_build
+
+# Debug builds only. true = use the offline fake Telegram implementation (nothing is uploaded).
+# Release builds ignore this and never contain the fake implementation.
+ptg.fakeTelegram=false
+
+# Optional release signing. Without these the release APK is produced unsigned.
+# Keep the keystore and its password outside the project and outside cloud-synced folders.
+# These can also go in your user-level ~/.gradle/gradle.properties, or be passed with -P.
+# ptg.release.storeFile=C\:/path/to/release.jks
+# ptg.release.storePassword=
+# ptg.release.keyAlias=
+# ptg.release.keyPassword=

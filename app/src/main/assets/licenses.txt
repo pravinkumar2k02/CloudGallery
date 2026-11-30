@@ -1,0 +1,50 @@
+Open-source and third-party notices
+===================================
+
+Face embedding model: mobilefacenet.tflite
+  Distributed in github.com/syaringan357/Android-MobileFaceNet-MTCNN-FaceAntiSpoofing
+  Commit ca554ba58eaeb700dd536a4ff08bf2af4c107e45. MIT License,
+  Copyright (c) 2019 syaringan357. Based on github.com/sirius-ai/MobileFaceNet_TF
+  (Apache License 2.0). Training-data caveats are described in THIRD_PARTY_NOTICES.md.
+
+Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+  - AndroidX and Jetpack Compose libraries (The Android Open Source Project)
+  - Kotlin, kotlinx.coroutines, kotlinx.serialization (JetBrains)
+  - Dagger and Hilt (Google)
+  - Coil (Coil Contributors)
+  - LiteRT (Google)
+  - libphonenumber (Google)
+  - tdl-coroutines (Copyright Georgii Ippolitov, g000sha256)
+
+Boost Software License 1.0 (https://www.boost.org/LICENSE_1_0.txt)
+  - TDLib, the Telegram Database Library (bundled natively by tdl-coroutines),
+    Copyright Aliaksei Levin and Arseny Smirnov.
+  - TDLib builds link OpenSSL (Apache License 2.0) and zlib (zlib License).
+
+BSD-style License
+  - SQLCipher for Android, Copyright Zetetic LLC. Includes SQLite (public domain).
+    https://www.zetetic.net/sqlcipher/license/
+
+MIT License
+  - Bouncy Castle Java cryptography (Bouncy Castle Licence, MIT style),
+    Copyright The Legion of the Bouncy Castle Inc. https://www.bouncycastle.org/licence.html
+
+Google ML Kit
+  - ML Kit Face Detection is a Google library used under the ML Kit Terms of Service
+    (https://developers.google.com/ml-kit/terms). It is not open source.
+
+MIT License text
+----------------
+Permission is hereby granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to deal in the Software
+without restriction, including without limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+to whom the Software is furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in all copies or
+substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

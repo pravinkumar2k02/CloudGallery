@@ -1,0 +1,252 @@
+package app.ptgallery.ui.viewer
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import app.ptgallery.common.model.MediaKind
+import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.ui.LocalSystemScreens
+import app.ptgallery.ui.common.ConfirmDialog
+import app.ptgallery.ui.common.EmptyState
+import app.ptgallery.ui.common.ErrorText
+import app.ptgallery.ui.common.Formats
+import app.ptgallery.ui.common.LabelValue
+import app.ptgallery.ui.common.MessageEffect
+import app.ptgallery.ui.common.SectionTitle
+import app.ptgallery.ui.gallery.GalleryViewModel
+import app.ptgallery.ui.gallery.ShareIntents
+import app.ptgallery.ui.gallery.rememberDeviceDelete
+import coil.compose.AsyncImage
+
+private enum class ViewerConfirm { NONE, DELETE_BACKUP, DELETE_DEVICE }
+
+@Composable
+fun ViewerScreen(
+    viewModel: ViewerViewModel,
+    state: ViewerUiState,
+    gallery: GalleryViewModel,
+    galleryMessage: String?,
+    onBack: () -> Unit,
+) {
+    val snackbar = remember { SnackbarHostState() }
+    MessageEffect(state.message, snackbar, viewModel::messageShown)
+    MessageEffect(galleryMessage, snackbar, gallery::messageShown)
+
+    if (state.loading) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+    if (state.items.isEmpty()) {
+        EmptyState(Icons.Default.BrokenImage, "Nothing to show", "These items are no longer available.", actionLabel = "Back", onAction = onBack)
+        return
+    }
+
+    val initial = remember { state.items.indexOfFirst { it.mediaKey == viewModel.currentKey }.coerceAtLeast(0) }
+    val pager = rememberPagerState(initialPage = initial) { state.items.size }
+    LaunchedEffect(pager.currentPage, state.items) {
+        state.items.getOrNull(pager.currentPage)?.let { viewModel.onPageChanged(it.mediaKey) }
+    }
+    var chrome by rememberSaveable { mutableStateOf(true) }
+    var info by rememberSaveable { mutableStateOf(false) }
+    val item = state.items.getOrNull(pager.currentPage)
+
+    Scaffold(containerColor = Color.Black, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+        Box(Modifier.fillMaxSize()) {
+            HorizontalPager(pager, Modifier.fillMaxSize(), key = { state.items[it].mediaKey }) { page ->
+                val media = state.items[page]
+                if (media.kind == MediaKind.PHOTO) {
+                    ZoomableImage(media.uri, "Photo taken ${Formats.dateTime(media.takenAtMs)}") { chrome = !chrome }
+                } else if (page == pager.settledPage) {
+                    VideoPlayer(media.uri.toUri(), Modifier.padding(padding).padding(top = 64.dp))
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        AsyncImage(media.uri, contentDescription = null, Modifier.fillMaxSize())
+                        Icon(Icons.Default.PlayCircle, "Video", tint = Color.White)
+                    }
+                }
+            }
+            if (item != null && (chrome || item.kind == MediaKind.VIDEO)) {
+                ViewerBar(viewModel, state, gallery, item, onBack) { info = true }
+                if (item.kind == MediaKind.PHOTO) {
+                    val status = if (item.status.hasRemoteCopy) "Backed up, encrypted with AES-256-GCM" else ErrorText.status(item.status)
+                    Text(
+                        status, color = Color.White,
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.5f))
+                            .navigationBarsPadding().padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+    if (info) {
+        ModalBottomSheet(onDismissRequest = { info = false }) { InfoPanel(state.detail) }
+    }
+}
+
+@Composable
+private fun ViewerBar(
+    viewModel: ViewerViewModel,
+    state: ViewerUiState,
+    gallery: GalleryViewModel,
+    item: LocalMediaEntity,
+    onBack: () -> Unit,
+    onInfo: () -> Unit,
+) {
+    val context = LocalContext.current
+    val systemScreens = LocalSystemScreens.current
+    var menu by remember { mutableStateOf(false) }
+    var confirm by rememberSaveable { mutableStateOf(ViewerConfirm.NONE) }
+    val deleteFromDevice = rememberDeviceDelete(gallery::deleteFromDevice, gallery::afterDeviceDelete)
+    TopAppBar(
+        title = {},
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Black.copy(alpha = 0.5f), navigationIconContentColor = Color.White,
+            actionIconContentColor = Color.White,
+        ),
+        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        actions = {
+            IconButton(onClick = { gallery.setFavorite(listOf(item.mediaKey), !item.favorite) }) {
+                Icon(
+                    if (item.favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    if (item.favorite) "Remove favorite" else "Add favorite",
+                )
+            }
+            IconButton(
+                onClick = {
+                    systemScreens.expect()
+                    ShareIntents.share(context, listOf(item))
+                },
+            ) { Icon(Icons.Default.Share, "Share") }
+            IconButton(onClick = onInfo) { Icon(Icons.Default.Info, "Details") }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions") }
+            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Back up now") }, onClick = { menu = false; gallery.backupNow(listOf(item.mediaKey)) })
+                DropdownMenuItem(
+                    text = { Text(if (item.excluded) "Include in backup" else "Exclude from backup") },
+                    onClick = { menu = false; gallery.setExcluded(listOf(item.mediaKey), !item.excluded) },
+                )
+                val backup = state.detail?.backup
+                DropdownMenuItem(
+                    text = { Text("Restore a copy") },
+                    enabled = backup != null && item.status.hasRemoteCopy,
+                    onClick = { menu = false; backup?.let { viewModel.restoreCopy(it.objectId) } },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete only from backup…") },
+                    enabled = item.backupObjectId != null,
+                    onClick = { menu = false; confirm = ViewerConfirm.DELETE_BACKUP },
+                )
+                DropdownMenuItem(
+                    text = { Text("Delete only from device…") },
+                    enabled = item.mediaStoreId != 0L,
+                    onClick = { menu = false; confirm = ViewerConfirm.DELETE_DEVICE },
+                )
+            }
+        },
+    )
+    when (confirm) {
+        ViewerConfirm.NONE -> Unit
+        ViewerConfirm.DELETE_BACKUP -> ConfirmDialog(
+            "Delete from Telegram backup?",
+            "All backed-up versions of this item are permanently deleted from Telegram. The original on this " +
+                "device is not touched.",
+            "Delete from backup",
+            onConfirm = { confirm = ViewerConfirm.NONE; gallery.deleteFromBackup(listOf(item.mediaKey)) },
+            onDismiss = { confirm = ViewerConfirm.NONE },
+        )
+
+        ViewerConfirm.DELETE_DEVICE -> ConfirmDialog(
+            "Delete from this device?",
+            "The original is removed from this device. Backups in Telegram are not touched." +
+                if (!item.status.hasRemoteCopy) "\n\nWarning: this item has no backup and would be lost." else "",
+            "Delete from device",
+            onConfirm = { confirm = ViewerConfirm.NONE; deleteFromDevice(listOf(item)) },
+            onDismiss = { confirm = ViewerConfirm.NONE },
+        )
+    }
+}
+
+@Composable
+private fun InfoPanel(detail: MediaDetail?) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
+        if (detail == null) {
+            Text("No details available")
+            return@Column
+        }
+        val item = detail.item
+        SectionTitle("Details")
+        LabelValue("Name", item.displayName)
+        LabelValue("Taken", Formats.dateTime(item.takenAtMs))
+        LabelValue("Type", item.mimeType)
+        LabelValue("Size", Formats.bytes(item.sizeBytes))
+        if (item.width > 0) LabelValue("Dimensions", "${item.width} × ${item.height}")
+        if (item.kind == MediaKind.VIDEO) LabelValue("Duration", Formats.duration(item.durationMs))
+        LabelValue("Folder", item.relativePath.ifBlank { item.bucketName })
+        SectionTitle("Backup and encryption")
+        LabelValue("Status", if (item.excluded) "Excluded from backup" else ErrorText.status(item.status))
+        val backup = detail.backup
+        if (backup != null) {
+            LabelValue("Version", backup.version.toString())
+            LabelValue("Encryption", "AES-256-GCM, .ptg format 1")
+            LabelValue("Parts", backup.partCount.toString())
+            LabelValue("Encrypted size", Formats.bytes(detail.encryptedBytes))
+            LabelValue("Backed up", Formats.dateTime(backup.completedAtMs ?: 0))
+        } else {
+            Text("No backup copy exists yet.")
+        }
+        SectionTitle("People")
+        Text(
+            when {
+                detail.peopleNames.isNotEmpty() -> detail.peopleNames.distinct().joinToString()
+                detail.faceCount > 0 -> "${detail.faceCount} ungrouped faces"
+                else -> "No face groups for this item"
+            },
+            Modifier.padding(bottom = 24.dp),
+        )
+    }
+}

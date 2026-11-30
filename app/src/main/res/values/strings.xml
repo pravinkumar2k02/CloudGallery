@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Private Telegram Gallery</string>
+    <string name="channel_progress">Backup and restore progress</string>
+    <string name="channel_attention">Backup needs attention</string>
+    <string name="notification_backup_title">Encrypted backup</string>
+    <string name="notification_restore_title">Restoring from backup</string>
+    <string name="notification_preparing">Preparing…</string>
+    <string name="notification_progress">Backed up: %1$d · In queue: %2$d</string>
+    <string name="notification_attention_title">Backup needs attention</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_cancel">Stop this run</string>
+</resources>

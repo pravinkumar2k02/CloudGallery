@@ -1,0 +1,27 @@
+# Build output
+.gradle/
+build/
+**/build/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Machine-specific and secret files - never commit these
+local.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+secrets.properties
+google-services.json
+
+# IDE
+.idea/
+*.iml
+
+# Artifacts
+*.apk
+*.aab
+*.hprof
+*.log

@@ -1,0 +1,466 @@
+package app.ptgallery.ui.people
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.ptgallery.common.model.MediaKind
+import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.faces.FaceView
+import app.ptgallery.faces.PersonSummary
+import app.ptgallery.ui.common.ConfirmDialog
+import app.ptgallery.ui.common.EmptyState
+import app.ptgallery.ui.common.FormColumn
+import app.ptgallery.ui.common.MessageEffect
+import app.ptgallery.ui.common.ScreenScaffold
+import app.ptgallery.ui.common.SectionTitle
+import app.ptgallery.ui.common.SkeletonGrid
+import app.ptgallery.ui.common.SwitchRow
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.request.videoFrameMillis
+import coil.size.Size
+import coil.transform.Transformation
+
+/** Crops a face out of the original at display time; no face image is ever stored. */
+class FaceCropTransformation(
+    private val left: Float,
+    private val top: Float,
+    private val right: Float,
+    private val bottom: Float,
+) : Transformation {
+    override val cacheKey: String = "face:$left:$top:$right:$bottom"
+
+    override suspend fun transform(input: android.graphics.Bitmap, size: Size): android.graphics.Bitmap {
+        val width = (right - left) * input.width
+        val height = (bottom - top) * input.height
+        val side = (maxOf(width, height) * MARGIN).toInt().coerceIn(1, minOf(input.width, input.height))
+        val x = ((left + right) / 2 * input.width - side / 2).toInt().coerceIn(0, input.width - side)
+        val y = ((top + bottom) / 2 * input.height - side / 2).toInt().coerceIn(0, input.height - side)
+        return android.graphics.Bitmap.createBitmap(input, x, y, side, side)
+    }
+
+    private companion object {
+        const val MARGIN = 1.35f
+    }
+}
+
+@Composable
+fun FaceImage(face: FaceView, media: LocalMediaEntity?, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+        if (media == null) {
+            Icon(Icons.Default.Face, contentDescription = null)
+        } else {
+            val request = remember(media.uri, face.face.faceId) {
+                val box = face.face
+                ImageRequest.Builder(context)
+                    .data(media.uri)
+                    .size(CROP_SOURCE_PX)
+                    .allowHardware(false)
+                    .transformations(FaceCropTransformation(box.left, box.top, box.right, box.bottom))
+                    .apply { if (media.kind == MediaKind.VIDEO && box.frameTimeMs >= 0) videoFrameMillis(box.frameTimeMs) }
+                    .build()
+            }
+            AsyncImage(request, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+    }
+}
+
+private const val CROP_SOURCE_PX = 900
+
+private val LongSetSaver = listSaver<Set<Long>, Long>(save = { it.toList() }, restore = { it.toSet() })
+
+@Composable
+fun FaceDisclosureDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Before you turn on face grouping") },
+        text = {
+            // Scrolls, so the whole disclosure can be read on short screens before accepting.
+            Text(
+                "• Faces are found and compared only on this device. Face images and face data are never sent to " +
+                    "Telegram or any online service in readable form.\n\n" +
+                    "• It makes mistakes: it can group different people together or miss someone.\n\n" +
+                    "• Face data is sensitive. If other people are in your photos, consider whether grouping them is " +
+                    "appropriate and lawful where you live.\n\n" +
+                    "• You control names and corrections, and can delete all face data or rebuild it at any time.",
+                Modifier.verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = { TextButton(onClick = onAccept) { Text("Turn on") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Not now") } },
+    )
+}
+
+@Composable
+fun PeopleScreen(
+    viewModel: PeopleViewModel,
+    state: PeopleUiState,
+    onOpenPerson: (Long) -> Unit,
+    onSettings: () -> Unit,
+) {
+    val snackbar = remember { SnackbarHostState() }
+    MessageEffect(state.message, snackbar, viewModel::messageShown)
+    var disclosure by rememberSaveable { mutableStateOf(false) }
+    var showHidden by rememberSaveable { mutableStateOf(false) }
+    var selection by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf(emptySet<Long>()) }
+    val visible = state.people.filter { showHidden || !it.hidden }
+
+    ScreenScaffold(
+        if (selection.isEmpty()) "People" else "${selection.size} selected",
+        onBack = if (selection.isEmpty()) null else ({ selection = emptySet() }),
+        snackbar = snackbar,
+        actions = {
+            if (selection.size >= 2) {
+                TextButton(
+                    onClick = {
+                        // The largest named group is kept as the merge target.
+                        val chosen = state.people.filter { it.personId in selection }
+                        val target = chosen.sortedWith(
+                            compareByDescending<PersonSummary> { !it.name.isNullOrBlank() }.thenByDescending { it.faces.size },
+                        ).first()
+                        viewModel.merge(target.personId, chosen.map { it.personId } - target.personId)
+                        selection = emptySet()
+                    },
+                ) { Text("Merge") }
+            }
+            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Face grouping settings") }
+        },
+    ) { padding ->
+        when {
+            state.loading -> SkeletonGrid(Modifier.padding(padding))
+            !state.enabled && state.people.isEmpty() -> Box(Modifier.padding(padding)) {
+                EmptyState(
+                    Icons.Default.Face, "Group photos by face",
+                    "Optional, and processed entirely on this device.",
+                    actionLabel = "Turn on face grouping",
+                    onAction = { if (state.disclosureAccepted) viewModel.setEnabled(true) else disclosure = true },
+                )
+            }
+
+            else -> LazyVerticalGrid(
+                GridCells.Adaptive(112.dp), Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        if (state.enabled && state.indexed < state.total) {
+                            Text("Analysed ${state.indexed} of ${state.total} items on this device.")
+                            LinearProgressIndicator(
+                                progress = { if (state.total == 0) 0f else state.indexed / state.total.toFloat() },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            )
+                            if (state.chargingOnly) {
+                                Text("Runs while charging.", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Text(
+                            "Matching isn't perfectly accurate. Open a group to correct it; long-press to merge groups.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.people.any { it.hidden }) {
+                            FilterChip(showHidden, { showHidden = !showHidden }, { Text("Show hidden") })
+                        }
+                    }
+                }
+                if (visible.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text(
+                            "No groups yet. A group appears once the same face is found at least twice.",
+                            Modifier.padding(24.dp), textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+                items(visible, key = { it.personId }) { person ->
+                    PersonTile(
+                        person, state.media[person.cover.face.mediaKey], person.personId in selection,
+                        onClick = {
+                            if (selection.isEmpty()) {
+                                onOpenPerson(person.personId)
+                            } else {
+                                selection = if (person.personId in selection) selection - person.personId else selection + person.personId
+                            }
+                        },
+                        onLongClick = { selection = selection + person.personId },
+                    )
+                }
+            }
+        }
+    }
+    if (disclosure) {
+        FaceDisclosureDialog(
+            onAccept = { disclosure = false; viewModel.acceptDisclosureAndEnable() },
+            onDismiss = { disclosure = false },
+        )
+    }
+}
+
+@Composable
+private fun PersonTile(
+    person: PersonSummary,
+    media: LocalMediaEntity?,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val name = person.name ?: "Unnamed"
+    Column(
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select to merge")
+            .semantics(mergeDescendants = true) {
+                contentDescription = "$name, ${person.mediaKeys.size} items" + if (person.hidden) ", hidden" else ""
+                selected = isSelected
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            FaceImage(
+                person.cover, media,
+                Modifier.size(104.dp).clip(CircleShape)
+                    .border(if (isSelected) 4.dp else 0.dp, if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent, CircleShape),
+            )
+            if (isSelected) {
+                Icon(Icons.Default.CheckCircle, null, Modifier.align(Alignment.BottomEnd), tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+        Text(name, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("${person.mediaKeys.size} items", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+fun PersonScreen(
+    viewModel: PeopleViewModel,
+    state: PeopleUiState,
+    personId: Long,
+    onOpenMedia: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val snackbar = remember { SnackbarHostState() }
+    MessageEffect(state.message, snackbar, viewModel::messageShown)
+    val person = state.people.firstOrNull { it.personId == personId }
+    var selection by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf(emptySet<Long>()) }
+    var menu by remember { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+
+    ScreenScaffold(
+        if (selection.isEmpty()) person?.name ?: "Unnamed person" else "${selection.size} faces selected",
+        onBack = if (selection.isEmpty()) onBack else ({ selection = emptySet() }),
+        snackbar = snackbar,
+        actions = {
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "Group actions") }
+            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
+                DropdownMenuItem(
+                    text = { Text(if (person?.hidden == true) "Show group" else "Hide group") },
+                    onClick = { menu = false; person?.let { viewModel.setHidden(it.personId, !it.hidden) } },
+                )
+                DropdownMenuItem(text = { Text("Delete group…") }, onClick = { menu = false; deleting = true })
+            }
+        },
+    ) { padding ->
+        if (person == null) {
+            Box(Modifier.padding(padding)) {
+                if (state.loading) {
+                    SkeletonGrid()
+                } else {
+                    EmptyState(Icons.Default.Face, "Group not found", "It may have been merged or deleted.", actionLabel = "Back", onAction = onBack)
+                }
+            }
+            return@ScreenScaffold
+        }
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            if (selection.isNotEmpty()) {
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { viewModel.split(personId, selection); selection = emptySet() },
+                        enabled = selection.size < person.faces.size,
+                    ) { Text("Move to new person") }
+                    OutlinedButton(onClick = { viewModel.removeFaces(personId, selection); selection = emptySet() }) {
+                        Text("Not this person")
+                    }
+                }
+            } else {
+                Text("Long-press faces that don't belong, then split or remove them.", Modifier.padding(horizontal = 12.dp))
+            }
+            LazyVerticalGrid(
+                GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                items(person.faces, key = { it.face.faceId }) { face ->
+                    val id = face.face.faceId
+                    val chosen = id in selection
+                    Box(
+                        Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    if (selection.isEmpty()) onOpenMedia(face.face.mediaKey)
+                                    else selection = if (chosen) selection - id else selection + id
+                                },
+                                onLongClick = { selection = selection + id },
+                                onLongClickLabel = "Select face",
+                            )
+                            .semantics { contentDescription = "Face in an item"; selected = chosen },
+                    ) {
+                        FaceImage(face, state.media[face.face.mediaKey], Modifier.fillMaxSize())
+                        if (chosen) {
+                            Icon(
+                                Icons.Default.CheckCircle, null, Modifier.align(Alignment.TopStart).padding(4.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (renaming) {
+        var name by rememberSaveable { mutableStateOf(person?.name.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { renaming = false },
+            title = { Text("Name this person") },
+            text = { OutlinedTextField(name, { name = it.take(80) }, label = { Text("Name") }, singleLine = true) },
+            confirmButton = { TextButton(onClick = { viewModel.rename(personId, name); renaming = false }) { Text("Save") } },
+            dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+        )
+    }
+    if (deleting) {
+        ConfirmDialog(
+            "Delete this group?",
+            "The name and face data for this group are deleted. Your photos and videos are not. These faces won't " +
+                "be grouped again unless you rebuild the face index.",
+            "Delete group",
+            onConfirm = { deleting = false; viewModel.delete(personId); onBack() },
+            onDismiss = { deleting = false },
+        )
+    }
+}
+
+@Composable
+fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack: () -> Unit) {
+    val snackbar = remember { SnackbarHostState() }
+    MessageEffect(state.message, snackbar, viewModel::messageShown)
+    var disclosure by rememberSaveable { mutableStateOf(false) }
+    var confirmRebuild by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
+    ScreenScaffold("Face grouping", onBack, snackbar) { padding ->
+        FormColumn(padding) {
+            SwitchRow(
+                "Group by face", state.enabled,
+                { on -> if (on && !state.disclosureAccepted) disclosure = true else viewModel.setEnabled(on) },
+                description = "Processed on this device only",
+            )
+            SwitchRow(
+                "Analyse only while charging", state.chargingOnly,
+                { viewModel.setConstraints(it, state.idleOnly) },
+            )
+            SwitchRow(
+                "Analyse only when the device is idle", state.idleOnly,
+                { viewModel.setConstraints(state.chargingOnly, it) },
+            )
+            SwitchRow(
+                "Include people names in the encrypted backup index", state.includeInCatalog,
+                viewModel::setIncludeInCatalog,
+                description = "Lets you browse by person after restoring. Face images and measurements are never uploaded.",
+            )
+            SectionTitle("Face data")
+            Text("${state.faceCount} faces in ${state.people.size} groups are stored in the encrypted database.")
+            OutlinedButton(onClick = viewModel::regroup, Modifier.fillMaxWidth(), enabled = state.faceCount > 0) {
+                Text("Regroup (keep names and corrections)")
+            }
+            OutlinedButton(onClick = { confirmRebuild = true }, Modifier.fillMaxWidth(), enabled = state.enabled) {
+                Text("Rebuild face index from scratch…")
+            }
+            OutlinedButton(onClick = { confirmDelete = true }, Modifier.fillMaxWidth()) { Text("Delete all face data…") }
+            Text(
+                "Grouping uses ML Kit to locate faces and a bundled MobileFaceNet model to compare them. It can " +
+                    "produce false matches and miss matches.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+    if (disclosure) {
+        FaceDisclosureDialog(
+            onAccept = { disclosure = false; viewModel.acceptDisclosureAndEnable() },
+            onDismiss = { disclosure = false },
+        )
+    }
+    if (confirmRebuild) {
+        ConfirmDialog(
+            "Rebuild from scratch?",
+            "All names, merges, splits and removals are erased, then every photo and video is analysed again.",
+            "Rebuild",
+            onConfirm = { confirmRebuild = false; viewModel.rebuildIndex() },
+            onDismiss = { confirmRebuild = false },
+        )
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            "Delete all face data?",
+            "Face grouping is turned off and all face data, names and corrections are deleted from this device. " +
+                "Photos and videos are not affected.",
+            "Delete face data",
+            onConfirm = { confirmDelete = false; viewModel.deleteAllFaceData() },
+            onDismiss = { confirmDelete = false },
+        )
+    }
+}

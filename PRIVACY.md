@@ -1,0 +1,69 @@
+# Privacy
+
+Private Telegram Gallery is an independent app. It is not made or endorsed by Telegram or
+Google. There is no developer server: the app talks only to Telegram, using your own account.
+
+## What stays on your phone
+
+* Your original photos and videos. Backup never changes or deletes them.
+* Thumbnails and previews. They're held in memory. Items you restore are kept, decrypted, in
+  the app's private storage until you clear them.
+* Face data. Face images are never saved. The numeric face measurements, group names and your
+  corrections are kept in an encrypted database.
+* The local index of your library, backup history and settings.
+* Encryption keys, sealed by Android's secure key storage.
+* Your Telegram session.
+* Your passphrase and recovery key are **never stored at all**.
+
+## What is sent to Telegram
+
+* **Encrypted** photo and video files, and an **encrypted** index of your backup.
+  Inside the encryption: the file itself (including any location data in it), its name,
+  folder, album, dates and size, and, if you allow it, the names you gave people.
+* Telegram **can** see: that your account stored these files, their approximate sizes and
+  upload times, random identifiers, whether each part belongs to a photo or a video, and
+  technical settings used to protect your passphrase (not the passphrase).
+* When you sign in, your **phone number, login code and any two-step password** are processed
+  by Telegram's client library to sign in to your account. The app does not save or log them.
+* TDLib also sends Telegram standard client information: your API ID, device model,
+  Android version, app version and language.
+
+Telegram's own privacy policy applies to your Telegram account.
+
+## What the app does not do
+
+* No ads, analytics or crash-reporting services.
+* No contact upload, and no access to contacts.
+* No location tracking. The optional "media location" permission only lets the app read the
+  location already stored **inside your own photos**, so your encrypted originals keep it.
+  Without it, Android hands the app copies with location removed, and your backup will be
+  missing it.
+* No cloud face recognition. Faces are found with Google ML Kit and compared with a bundled
+  model, both running on the phone. ML Kit includes a component that sends Google usage
+  metrics; this app **removes that sender** from its manifest. ML Kit is a closed-source
+  Google library, so this relies on how it is built today.
+
+## Your controls
+
+* **Choose what is backed up:** all albums or chosen ones, exclude individual items, or use
+  manual backup only. Cloud backup is off until you set up encryption.
+* **Choose when:** Wi-Fi only is the default. Roaming is off. Mobile data needs your
+  confirmation, and you can set per-item and daily limits.
+* **Face grouping** is off until you read the notice and turn it on. Name, merge, split,
+  hide, remove, delete groups, rebuild, or delete all face data. None of this deletes photos.
+* **Person names in your backup:** turn off "Include person names in the encrypted index".
+* **Location when exporting:** you can remove it from exported copies. If it can't be removed
+  reliably for a file type, nothing is exported. Your encrypted backup keeps the original.
+* **Delete backups:** delete selected items from the backup, or everything the app uploaded
+  (three confirmations). **Deleted backups cannot be recovered.**
+* **Remove local data:** uninstalling the app or clearing its data removes keys, session and
+  index. In device-bound mode this makes the backup permanently unreadable.
+
+The in-app **Privacy dashboard** (Settings, Privacy dashboard) summarises this and provides
+these deletion controls.
+
+## Face data
+
+Faces can identify people and are sensitive. If your photos include other people, think about
+whether grouping them is appropriate and lawful where you live. Face grouping is imperfect and
+can group different people together.
