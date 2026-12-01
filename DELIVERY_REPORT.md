@@ -300,7 +300,8 @@ $pw = (Get-Content "$key\password.txt" -Raw).Trim()
 `app.ptgallery`, version 1.1.0 (code 2); signed (APK signature scheme v2) with the 1.0.0 key,
 certificate SHA-256
 `66:72:ED:F4:0D:6D:6A:1F:4B:84:30:55:6C:A8:D1:92:C8:93:0A:05:52:DA:46:8D:C1:C2:EA:B9:4B:BB:5A:AF`;
-permissions unchanged from 1.0.0. The fake gateway and its strings are absent (only the
+permissions unchanged from 1.0.0; passes the 16 KB page-alignment checks (`zipalign -P 16`, and
+the load segments of all 64-bit native libraries). The fake gateway and its strings are absent (only the
 fake-mode banner's text is compiled in), no Telegram API ID or hash is built in, and the
 signing password isn't in the APK.
 
@@ -379,6 +380,9 @@ fixed. The release build also passed lint's release check. The deliberate except
 * An index rebuilt from files alone puts each item only in the album recorded at upload.
 * Leaving animated GIF and WebP out of face grouping relies on Android's decoder and has no
   automated test.
+* 1.0.0's sweep of window sizes (small phone, large text, foldable, tablet) wasn't repeated for
+  the new screens: they were checked on one 360×800 dp emulator phone, and only the video
+  player was tested at several sizes.
 * Not tested: physical devices, TalkBack, real biometrics, face-grouping accuracy, very large
   libraries, or killing the app process on a device. English only. No security audit.
 * On very short screens (568×320 dp) the open keyboard hides the sign-in and passphrase
