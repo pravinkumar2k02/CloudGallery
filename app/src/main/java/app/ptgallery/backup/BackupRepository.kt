@@ -73,7 +73,7 @@ class BackupRepository(
                     val eligibility = BackupSizeLimit.evaluate(item.sizeBytes, limit)
                     if (eligibility != SizeEligibility.ELIGIBLE) {
                         // Automatic backup only considers items that aren't settled yet.
-                        if (!userInitiated && (existing != null || item.status != BackupStatus.DISCOVERED)) continue
+                        if (!userInitiated && (existing != null || item.status !in WITHOUT_BACKUP)) continue
                         if (isStoredAsIs(item)) restBackedUp(item) else result += skipLocked(item, eligibility)
                         continue
                     }
@@ -93,7 +93,7 @@ class BackupRepository(
                     }
                     continue
                 }
-                if (existing == null && !userInitiated && item.status != BackupStatus.DISCOVERED) continue
+                if (existing == null && !userInitiated && item.status !in WITHOUT_BACKUP) continue
                 moveLocked(item, BackupStatus.QUEUED)
                 queue.upsert(
                     UploadQueueEntity(
@@ -423,5 +423,8 @@ class BackupRepository(
 
     private companion object {
         const val MAX_EVENTS = 2_000
+
+        /** Resting states automatic backup picks up; matches the query for its candidates. */
+        val WITHOUT_BACKUP = setOf(BackupStatus.DISCOVERED, BackupStatus.REMOTE_DELETED)
     }
 }

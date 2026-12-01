@@ -7,6 +7,7 @@ import app.ptgallery.backup.BackupMaintenance
 import app.ptgallery.backup.BackupRepository
 import app.ptgallery.backup.CatalogSync
 import app.ptgallery.backup.EngineConfig
+import app.ptgallery.backup.ManualBackup
 import app.ptgallery.backup.RunResult
 import app.ptgallery.backup.SizeLimitActions
 import app.ptgallery.backup.UploadSupervisor
@@ -119,6 +120,7 @@ class Harness(
     val scheduler = FakeScheduler { this }
     val taskControl = RemoteTaskControl(Lazy { sync }, Lazy { recovery }, scheduler)
     val sizeLimits = SizeLimitActions(settings, repository, media, scanner, scheduler)
+    val manualBackup = ManualBackup(database, repository, settings, media, scanner)
 
     /** A fresh engine, as after the process was killed and restarted. */
     fun newEngine(preferredPartBytes: Long = PART) = BackupEngine(

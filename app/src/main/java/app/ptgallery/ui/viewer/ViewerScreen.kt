@@ -212,7 +212,8 @@ private fun ViewerBar(
         ViewerConfirm.DELETE_BACKUP -> ConfirmDialog(
             "Delete from Telegram backup?",
             "All backed-up versions of this item are permanently deleted from Telegram. The original on this " +
-                "device is not touched.",
+                "device is not touched.\n\nAutomatic backup uploads it again while it's on. To keep it out, " +
+                "exclude it from backup first.",
             "Delete from backup",
             onConfirm = { confirm = ViewerConfirm.NONE; gallery.deleteFromBackup(listOf(item.mediaKey)) },
             onDismiss = { confirm = ViewerConfirm.NONE },

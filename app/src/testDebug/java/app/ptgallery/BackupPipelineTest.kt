@@ -448,7 +448,7 @@ class BackupPipelineTest {
         assertEquals(0, app.telegram.completedUploads)
     }
 
-    @Test fun `deleting from backup removes remote copies keeps originals and never re-uploads silently`() = runBlocking {
+    @Test fun `deleting from backup keeps originals, which automatic backup uploads again unless excluded`() = runBlocking {
         val key = app.media.add("a.jpg", photoBytes)
         app.backUpEverything()
         val objectId = app.objectFor(key)!!.objectId
@@ -458,10 +458,20 @@ class BackupPipelineTest {
         assertEquals(0, app.mediaDocuments().size)
         assertEquals(BackupStatus.REMOTE_DELETED, app.status(key))
         assertTrue(app.media.entries.containsKey(key))
+        // The upload run that follows a deletion, for the index, queues nothing by itself.
         app.engine.run()
-        app.backUpEverything()
         assertEquals(0, app.mediaDocuments().size)
         assertTrue(app.database.tombstones().all().any { it.objectId == objectId })
+
+        app.repository.setExcluded(listOf(key), true)
+        app.backUpEverything()
+        assertEquals(0, app.mediaDocuments().size)
+
+        app.repository.setExcluded(listOf(key), false)
+        app.backUpEverything()
+        assertEquals(1, app.mediaDocuments().size)
+        assertEquals(BackupStatus.BACKED_UP, app.status(key))
+        assertTrue(app.objectFor(key)!!.objectId != objectId)
     }
 
     @Test fun `deleting all backups removes only files this app created`() = runBlocking {
@@ -477,6 +487,7 @@ class BackupPipelineTest {
 
         assertEquals(listOf("holiday-notes.pdf"), app.telegram.allDocuments().map { it.fileName })
         assertEquals(0, app.database.backup().completeObjects().size)
+        assertTrue("automatic backup would undo it", !app.settings.current().autoBackupNewMedia)
     }
 
     @Test fun `messages deleted in telegram are detected by verification`() = runBlocking {

@@ -54,9 +54,13 @@ interface LocalMediaDao {
     @Query("SELECT * FROM local_media WHERE backupObjectId = :objectId")
     suspend fun linkedTo(objectId: String): List<LocalMediaEntity>
 
-    /** Candidates for automatic backup: never queued, or removed from backup state by a content change. */
+    /**
+     * Candidates for automatic backup: files with no backup (new, changed, or removed from the
+     * backup) that the user hasn't excluded or taken out of the queue.
+     */
     @Query(
-        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND excluded = 0 AND status = 'DISCOVERED' " +
+        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND excluded = 0 " +
+            "AND status IN ('DISCOVERED', 'REMOTE_DELETED') " +
             "AND mediaKey NOT IN (SELECT mediaKey FROM upload_queue) ORDER BY takenAtMs DESC",
     )
     suspend fun unqueued(): List<LocalMediaEntity>

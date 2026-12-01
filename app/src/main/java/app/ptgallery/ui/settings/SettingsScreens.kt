@@ -198,9 +198,10 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
 
         SectionTitle("Automatic backup")
         SwitchRow(
-            "Back up new photos and videos", current.autoBackupNewMedia,
+            "Back up photos and videos automatically", current.autoBackupNewMedia,
             { on -> viewModel.changePolicy { it.copy(autoBackupNewMedia = on) } },
-            description = "To limit this to certain folders, open an album",
+            description = "New ones, and ones removed from the backup that are still on this phone. " +
+                "To limit this to certain folders, open an album",
         )
         SwitchRow(
             "Periodic check (about every 6 hours)", current.periodicBackup,
@@ -423,7 +424,8 @@ fun PrivacyScreen(viewModel: SettingsViewModel, state: SettingsUiState, onBack: 
             "Delete every backup? (1 of 3)",
             "This removes every file this app uploaded to Telegram, including the encrypted index. Deleted backups " +
                 "can't be recovered by anyone. Originals on this device are not touched, but anything that exists " +
-                "only in the backup will be gone forever.",
+                "only in the backup will be gone forever. Automatic backup is turned off, so they aren't uploaded " +
+                "again.",
             "Continue",
             onConfirm = { deletionStep = 2 },
             onDismiss = { deletionStep = 0 },

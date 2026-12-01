@@ -3,7 +3,8 @@ package app.ptgallery.ui.backup
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.backup.BackupRepository
-import app.ptgallery.backup.EnqueueResult
+import app.ptgallery.backup.ManualBackup
+import app.ptgallery.backup.ManualBackupResult
 import app.ptgallery.backup.SizeLimitActions
 import app.ptgallery.backup.UploadSupervisor
 import app.ptgallery.backup.work.BackupScheduler
@@ -69,6 +70,27 @@ data class BackupUiState(
         get() = skipped.filter { it.status == BackupStatus.SKIPPED_SIZE_LIMIT || it.sizeSkipLifted }
 }
 
+/** What to tell the user after "Back up now", including why a file wasn't queued. */
+fun ManualBackupResult.summary(): String {
+    if (queued > 0) {
+        val removed = if (removedBefore > 0) ", including $removedBefore removed from backup earlier" else ""
+        val skipped = if (newlySkipped > 0) ". $newlySkipped skipped by the size limit" else ""
+        return "Backing up ${Formats.counted(queued, "item")}$removed$skipped"
+    }
+    if (uploading > 0) return "Backup is already running"
+    val leftOut = listOfNotNull(
+        "$excluded excluded".takeIf { excluded > 0 },
+        "$paused paused".takeIf { paused > 0 },
+        "$otherFolders in folders not chosen for backup".takeIf { otherFolders > 0 },
+        "$sizeSkipped over the size limit or of unknown size".takeIf { sizeSkipped > 0 },
+    )
+    return if (leftOut.isEmpty()) {
+        "Everything on this phone is already backed up"
+    } else {
+        "Nothing to back up. Left out: ${leftOut.joinToString()}"
+    }
+}
+
 fun AppSettings.policyDescription(): String = when (backupMode) {
     BackupMode.WIFI_ONLY -> "Wi-Fi only" + if (allowMeteredWifi) ", including metered Wi-Fi" else ", unmetered"
     BackupMode.WIFI_OR_MOBILE -> "Wi-Fi or mobile data" + if (allowRoaming) ", including roaming" else ""
@@ -87,6 +109,7 @@ class BackupViewModel @Inject constructor(
     vaults: VaultRepository,
     credentials: CredentialStore,
     private val sizeLimits: SizeLimitActions,
+    private val manualBackup: ManualBackup,
 ) : ViewModel() {
 
     private val message = MutableStateFlow<String?>(null)
@@ -169,25 +192,14 @@ class BackupViewModel @Inject constructor(
         message.value = null
     }
 
-    /** Queues everything eligible, and gives waiting items user priority. */
+    /** Queues every file that has no backup, and gives waiting items user priority. */
     fun backupNow() {
         viewModelScope.launch {
-            val current = settings.current()
-            if (!current.cloudBackupEnabled) return@launch
+            if (!settings.current().cloudBackupEnabled) return@launch
             repository.setPaused(false)
-            val unqueued = database.localMedia().unqueued()
-                .filter { current.autoBackupBucketIds.isEmpty() || it.bucketId in current.autoBackupBucketIds }
-                .map { it.mediaKey }
-            val waiting = database.queue().all()
-                .filter { it.status != BackupStatus.PAUSED && it.status != BackupStatus.DISCOVERED && !it.status.isActive }
-                .map { it.mediaKey }
-            val result = (unqueued + waiting).chunked(500)
-                .fold(EnqueueResult()) { total, keys -> total + repository.enqueueDetailed(keys, userInitiated = true) }
+            val result = manualBackup.queueMissing()
             scheduler.backupNow()
-            val skipped = if (result.skipped > 0) ". ${result.skipped} skipped by the size limit" else ""
-            message.value =
-                (if (result.queued > 0) "Backing up ${Formats.counted(result.queued, "item")}" else "Nothing new to back up") +
-                    skipped
+            message.value = result.summary()
         }
     }
 

@@ -340,10 +340,11 @@ class SettingsViewModel @Inject constructor(
             local.update { it.copy(busy = true) }
             scheduler.cancelUploads()
             cancelRemoteTasks()
-            // Stop automatic backup so that deleted items aren't immediately uploaded again.
+            // Pause so nothing is uploaded again; the deletion also turns automatic backup off.
             settings.update { it.copy(queuePaused = true) }
             val text = when (val result = maintenance.deleteAllRemoteBackups()) {
-                is Outcome.Success -> "Deleted ${result.value} messages from Telegram. Backup is paused."
+                is Outcome.Success ->
+                    "Deleted ${result.value} messages from Telegram. Backup is paused and automatic backup is off."
                 is Outcome.Failure -> ErrorText.message(result.error)
             }
             local.update { it.copy(busy = false, message = text) }

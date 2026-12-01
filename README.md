@@ -16,6 +16,13 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 
 ## What the app does
 
+* **Automatic backup** (on by default) uploads every photo and video that has no backup: new
+  ones, and ones removed from the backup that are still on the phone. It runs when you open
+  the app, when a photo or video is added, and about every 6 hours. It leaves out excluded and
+  paused files, files you removed from the upload queue, folders you haven't chosen and files
+  over the size limit. With *Manual backup only*, nothing uploads until you tap *Back up now*.
+* ***Back up now*** checks the phone again and queues everything without a backup, including
+  files you removed from the upload queue. It then says what it queued, or why nothing was.
 * **Backup-size limit** (Settings → Network, battery and storage): only photos and videos at
   or below the limit are backed up (1 MB = 1,048,576 bytes; the default is no limit). The
   size is checked again just before encryption. Larger files show *Skipped: exceeds backup size
@@ -277,8 +284,11 @@ switch. Android Data Saver is respected.
 * The user interface is English only; strings aren't yet externalised for translation.
 * Search covers file, album and folder names, people, type, dates, favourites, backup state
   and video length. There's no object, place, text-in-image or natural-language search.
-* Deleting from the backup doesn't remove local items, and removed items aren't uploaded
-  again unless you tap "Back up now".
+* Deleting from the backup doesn't remove local items. While automatic backup is on, it
+  uploads the ones still on the phone again at its next run, so to keep one out, exclude it
+  from backup first. "Delete all Telegram backups" turns automatic backup off.
+* Neither automatic backup nor "Back up now" asks Telegram anything. A file deleted inside the
+  Telegram app counts as backed up until a check of recent uploads or a recovery scan notices.
 * Changing the destination chat affects new uploads only.
 * Excluding an item doesn't delete an existing backup of it.
 * Two devices writing the same vault at the same moment can each publish an index; the
@@ -289,10 +299,15 @@ switch. Android Data Saver is respected.
 
 ## Verification status
 
-Recorded 2026-12-01 on Windows 11 with JDK 21. Details and the acceptance checklist are in
-[DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+Recorded 2026-12-01 on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist
+are in [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-| Check | Result |
+For **1.1.1** (automatic backup and *Back up now* changes), all 153 app JVM tests pass and the
+release build's lint check passes. The core modules didn't change. The full lint run, device
+tests, emulator checks and APK launch below were done on 1.1.0 and not repeated; the 1.1.1
+APK was built, signed and inspected, but not launched.
+
+| Check (1.1.0) | Result |
 |---|---|
 | JVM unit, migration and screen tests | **254 pass**: core-common 60, core-crypto 45, app 149 |
 | Android lint, all three modules | No issues |
@@ -324,7 +339,9 @@ checked on one 360×800 dp phone, and the video player at five sizes in tests.
 Download the APK from the repository's Releases page and open it on the phone (allow
 installing from your browser or file manager when asked). Then enter your own Telegram API
 ID and hash in the app; none are built in. It's signed with the same key as 1.0.0, so it
-installs over it: your settings, keys and backup index are upgraded in place. Restored copies
+installs over earlier versions: your settings, keys and backup index are upgraded in place.
+From 1.1.1, automatic backup uploads files you removed from the backup that are still on the
+phone, so before updating, exclude any you want to keep out. Restored copies
 go back to their original folder (such as `DCIM` or `Pictures`) when Android allows it.
 Otherwise they go to `Pictures/CloudGallery` or `Movies/CloudGallery` (1.0.0 used a
 `PrivateTelegramGallery` folder there). Signing key fingerprint (SHA-256):

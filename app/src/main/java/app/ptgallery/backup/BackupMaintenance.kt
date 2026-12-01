@@ -33,8 +33,8 @@ class BackupMaintenance(
 ) {
     /**
      * Deletes the Telegram copies (all versions) behind the given objects. Device originals
-     * are never touched. Affected items are marked REMOTE_DELETED, which automatic backup
-     * leaves alone, so they are not silently uploaded again.
+     * are never touched. Affected items are marked REMOTE_DELETED; automatic backup uploads
+     * the ones still on this phone again at its next run, unless they're excluded.
      */
     suspend fun deleteFromBackup(objectIds: Collection<String>): Outcome<Int> =
         leases.hold(allowOnce = true) { deleteVersions(objectIds) }
@@ -122,6 +122,9 @@ class BackupMaintenance(
         leases.hold(allowOnce = true) { deleteEverything(onProgress) }
 
     private suspend fun deleteEverything(onProgress: suspend (Int) -> Unit): Outcome<Int> {
+        // Otherwise automatic backup would upload everything on this phone again. Done first, so
+        // it holds even if the deletion stops halfway.
+        settings.update { it.copy(autoBackupNewMedia = false) }
         val chats = LinkedHashSet<Long>()
         settings.current().destinationChatId.takeIf { it != 0L }?.let(chats::add)
         database.backup().allParts().forEach { chats += it.chatId }

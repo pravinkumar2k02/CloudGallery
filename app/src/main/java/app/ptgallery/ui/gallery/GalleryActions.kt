@@ -206,7 +206,8 @@ fun SelectionTopBar(
         PendingConfirm.DELETE_BACKUP -> ConfirmDialog(
             title = "Delete from Telegram backup?",
             text = "All backed-up versions of the selected items are permanently deleted from Telegram. " +
-                "This can't be undone. The originals on this device are not touched.",
+                "This can't be undone. The originals on this device are not touched.\n\n" +
+                "Automatic backup uploads them again while it's on. To keep them out, exclude them from backup first.",
             confirmLabel = "Delete from backup",
             onConfirm = { confirm = PendingConfirm.NONE; onDeleteFromBackup(keys) },
             onDismiss = { confirm = PendingConfirm.NONE },

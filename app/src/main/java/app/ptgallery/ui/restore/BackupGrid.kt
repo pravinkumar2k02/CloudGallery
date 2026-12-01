@@ -290,7 +290,8 @@ fun BrowserDialogs(
         ConfirmDialog(
             "Delete from Telegram backup?",
             "The selected items, including their older versions, are permanently deleted from Telegram. If no copy " +
-                "remains on a device, they can never be recovered.",
+                "remains on a device, they can never be recovered.\n\nWhile automatic backup is on, it uploads any " +
+                "still on this phone again. To keep them out, exclude them from backup first.",
             "Delete permanently",
             onConfirm = {
                 onDone()

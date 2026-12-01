@@ -203,7 +203,7 @@ class UiFlowTest {
         val viewModel = tracked(
             BackupViewModel(
                 app.database, app.repository, app.scheduler, app.supervisor, app.settings, app.network, app.telegram,
-                app.vaults, InMemoryCredentials(), app.sizeLimits,
+                app.vaults, InMemoryCredentials(), app.sizeLimits, app.manualBackup,
             ),
         )
         compose.setContent {
@@ -261,7 +261,7 @@ class UiFlowTest {
         val viewModel = tracked(
             BackupViewModel(
                 app.database, app.repository, app.scheduler, app.supervisor, app.settings, app.network, app.telegram,
-                app.vaults, InMemoryCredentials(), app.sizeLimits,
+                app.vaults, InMemoryCredentials(), app.sizeLimits, app.manualBackup,
             ),
         )
         compose.setContent {
