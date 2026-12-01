@@ -2,6 +2,37 @@ package app.ptgallery.common.model
 
 enum class MediaKind { PHOTO, VIDEO }
 
+/** Whether this device still has a readable copy of an item. */
+enum class LocalAvailability {
+    AVAILABLE,
+
+    /** It was here, and a scan with full access no longer finds it. */
+    DELETED,
+
+    /** Access to it was withdrawn, so it may or may not still exist. */
+    PERMISSION_LOST,
+
+    /** Not visible for another reason (for example a removed card), or never on this device. */
+    UNKNOWN,
+}
+
+/** Whether Telegram still holds a usable copy of a backup. Independent of the device side. */
+enum class RemoteAvailability {
+    AVAILABLE,
+
+    /** A message holding part of the backup no longer exists. */
+    MISSING,
+
+    /** The stored data failed an integrity check. */
+    CORRUPTED,
+
+    /** Listed in an index but not yet checked against Telegram. */
+    UNKNOWN,
+    ;
+
+    val isUsable: Boolean get() = this == AVAILABLE || this == UNKNOWN
+}
+
 /** Lifecycle of one media item in the backup/restore pipeline. See BackupStateMachine. */
 enum class BackupStatus {
     DISCOVERED,
@@ -19,7 +50,16 @@ enum class BackupStatus {
     FAILED_PERMANENTLY,
     REMOTE_DELETED,
     RESTORING,
-    RESTORED;
+    RESTORED,
+
+    /** Deliberately not uploaded: larger than the configured backup file-size limit. */
+    SKIPPED_SIZE_LIMIT,
+
+    /** Not uploaded because its size can't be determined; needs the user's attention. */
+    SIZE_UNKNOWN;
+
+    /** Left out on purpose; not pending and not a failure. */
+    val isSkipped: Boolean get() = this == SKIPPED_SIZE_LIMIT || this == SIZE_UNKNOWN
 
     val isWaiting: Boolean
         get() = this == WAITING_FOR_WIFI || this == WAITING_FOR_NETWORK ||

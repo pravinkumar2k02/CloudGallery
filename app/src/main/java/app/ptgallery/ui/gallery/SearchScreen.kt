@@ -95,7 +95,7 @@ fun SearchScreen(
             }
         }
     }
-    ScreenScaffold("Search", onBack) { padding ->
+    ScreenScaffold("Search", onBack, showSettings = true) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             OutlinedTextField(
                 criteria.text, { criteria = criteria.copy(text = it) },

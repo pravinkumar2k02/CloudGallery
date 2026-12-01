@@ -1,7 +1,8 @@
-# Private Telegram Gallery
+# Cloud Gallery
 
 An Android photo and video gallery that backs up to **your own Telegram account**, encrypting
 every file on the device first. Face grouping, if turned on, runs entirely on the device.
+Version 1.0.0 was called *Private Telegram Gallery*. 1.1.0 installs over it and keeps its data.
 
 > **Status: working prototype, not audited.** Backup, restore, encryption and policy logic
 > are covered by automated tests against a fake Telegram. **Sign-in, upload and download
@@ -12,6 +13,29 @@ every file on the device first. Face grouping, if turned on, runs entirely on th
 Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 [PRIVACY](PRIVACY.md) · [TELEGRAM_SETUP](TELEGRAM_SETUP.md) ·
 [RECOVERY_GUIDE](RECOVERY_GUIDE.md) · [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)
+
+## What the app does
+
+* **Backup-size limit** (Settings → Network, battery and storage): only photos and videos at
+  or below the limit are backed up (1 MB = 1,048,576 bytes; the default is no limit). The
+  size is checked again just before encryption. Larger files show *Skipped: exceeds backup size
+  limit*, not an error. A file whose size can't be determined is never uploaded silently; it's
+  listed under *Needs attention*. After you raise the limit, *Re-evaluate skipped files*
+  queues the ones that now fit.
+* **Your backup doesn't depend on the originals.** Delete a file from the phone and its backup
+  stays: it shows *Backed up · Deleted from device*, with a preview made from the encrypted
+  backup, and *Restore to device*.
+* **Load from Telegram** brings this phone's index fully up to date: every encrypted index
+  with its albums, a check that Telegram still has each file, and encrypted thumbnails for the
+  newest items. It never downloads whole photos or videos. It resumes where it stopped.
+* **Recovery scan** compares the phone, the index and Telegram, and sorts everything into
+  *Protected*, *Deleted from device*, *Missing from Telegram*, *Discovered in Telegram*, *Not
+  backed up* and *Unrecoverable*, offering only actions that can succeed. You can cancel it at
+  any point, resume it later, or start again. It never marks an unchecked item as missing.
+* **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
+* **Browsing a backup:** tap opens, long press selects, and the checkbox appears only while
+  selecting. A backup album shows only its own items.
+* **Settings** is on every main screen; Back returns to where you were.
 
 ## Requirements
 
@@ -107,8 +131,10 @@ core-common  (pure Kotlin)  domain models, typed errors, backup state machine, n
 core-crypto  (pure Kotlin)  .ptg container, key hierarchy, Argon2id, recovery key, catalog
 app          (Android)
   data/      Room (SQLCipher), DataStore, Keystore vault, MediaStore, network, TDLib
-  backup/    queue repository, engine, upload supervisor, catalog sync, WorkManager workers
-  restore/   catalog discovery and recovery scan, restore engine, export, location removal
+  backup/    queue repository, engine, upload supervisor, catalog sync, albums, WorkManager workers
+  sync/      "Load from Telegram" and the recovery scan: checkpointed, cancellable runs
+  preview/   thumbnails of backed-up items, cached only in private cache storage
+  restore/   catalog import, restore engine, export, location removal
   faces/     ML Kit detection, LiteRT embeddings, indexer, corrections
   lock/      app lock and BiometricPrompt
   ui/        Compose Material 3, one activity, MVVM view models, navigation
@@ -124,13 +150,16 @@ tests use deterministic fakes.
 ## How encrypted backup works
 
 1. `MediaStore` scan (or the system photo picker) records items; changes are detected from
-   size, modification time and generation.
+   size, modification time and generation. Items over your size limit, or of unknown size,
+   are marked skipped instead of being queued.
 2. For each queued item the engine streams the original to compute SHA-256 and per-part
-   hashes. Identical content already backed up is linked, not uploaded again. Changed
-   content becomes a new version.
+   hashes, and checks the real size against the limit. Identical content already backed up
+   is linked, not uploaded again. Changed content becomes a new version.
 3. One **part** at a time (256 MiB of plaintext by default) is encrypted into private
    storage in 1 MiB authenticated chunks, with a fresh data key per part. The part hash must
-   match, otherwise the item changed and is replanned.
+   match, otherwise the item changed and is replanned. The first part's encrypted header
+   also carries a small thumbnail (at most 30 KB, padded to a fixed length so its size says
+   nothing about the picture), so a preview needs only the start of that part.
 4. The part is uploaded under supervision. It's recorded only when Telegram confirms it.
    After a crash, a part whose confirmation was lost is found again by its random file name
    instead of being sent twice.
@@ -164,7 +193,9 @@ cellular. So the app enforces the rule itself:
   periodic re-check, and settings changes), the same evaluator runs.
 * On a violation the supervisor **first sets TDLib's network to none**, then cancels the
   upload, which deletes the unsent message.
-* In the background, TDLib is kept offline whenever uploads aren't allowed.
+* In the background, TDLib is kept offline unless uploads are allowed or work you started (a
+  load, a recovery scan, a download or a preview) is running. That work gets only the
+  connections your settings allow, or the one you allowed for that run.
 * TDLib's message database is disabled, so no unsent-message queue is kept across restarts.
 * "Back up now" never overrides the setting. **Manual** mode is also Wi-Fi only unless you
   separately allow mobile data.
@@ -178,6 +209,10 @@ switch. Android Data Saver is respected.
 
 ## Face model: origin, licence, limits, privacy
 
+* **Still photos only** (JPEG, PNG, WebP, HEIC, HEIF and other still images). Videos, screen
+  recordings and animations never enter face grouping: the media query asks only for still
+  image types, the file's type is checked again before it's decoded, and the indexer refuses
+  anything else. Face data that 1.0.0 took from videos is deleted when you update.
 * **ML Kit** only locates faces and landmarks. Its usage-metrics sender is removed.
 * Embeddings come from a bundled **MobileFaceNet** TFLite model (5 MB) from an MIT-licensed
   repository that references the Apache-2.0 `MobileFaceNet_TF` project. **Its conversion and
@@ -189,7 +224,7 @@ switch. Android Data Saver is respected.
   upstream sample. Expect false matches and misses. That's why merge, split, remove, hide,
   delete and rebuild exist. Automatic grouping never moves a face you've placed.
 * Quality filtering uses face size, head pose, landmark visibility and sharpness, because
-  ML Kit's face detector reports no confidence score. Videos are sampled (at most 20 frames).
+  ML Kit's face detector reports no confidence score.
 * All processing is on the device. Face images aren't stored. Embeddings and names are in
   the encrypted database. Only names and membership, never face data, can go into the
   **encrypted** catalog, and you can turn that off.
@@ -215,6 +250,9 @@ switch. Android Data Saver is respected.
   the service when the limit is reached; after that, backup continues in the shorter
   background windows Android allows and resumes at the last confirmed part. A very large
   first backup can therefore take more than a day.
+* Load from Telegram and the recovery scan run as foreground work too, so they continue with
+  the screen off; the same limits apply, and an interrupted run continues from its last saved
+  step.
 * Force-stopping the app cancels scheduled work until you open it again.
 * Without the media-location permission, Android removes GPS data from the bytes the app
   reads, so backups lack it. Photo-picker items are also location-redacted. This is
@@ -231,8 +269,11 @@ switch. Android Data Saver is respected.
   banner taking extra height) the open keyboard hides the sign-in and passphrase fields.
   Rotate to portrait to type.
 * The real biometric prompt hasn't been tested with enrolled biometrics.
-* The restore browser shows thumbnails only for items still on the device or already
-  downloaded, because no thumbnails are uploaded.
+* Backups made by 1.0.0 have no embedded thumbnail. Small photos (up to 5 MB) get a preview
+  by downloading the whole file when they're shown, and the decrypted copy is deleted
+  straight away. Videos and larger photos show *Load preview* instead.
+* There's no option to keep full-size copies for offline use. Full photos and videos are
+  downloaded only when you open or restore them.
 * The user interface is English only; strings aren't yet externalised for translation.
 * Search covers file, album and folder names, people, type, dates, favourites, backup state
   and video length. There's no object, place, text-in-image or natural-language search.
@@ -251,26 +292,27 @@ switch. Android Data Saver is respected.
 Recorded 2026-12-01 on Windows 11 with JDK 21. Details and the acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-| Check | Result | Which code it covers |
-|---|---|---|
-| JVM unit and integration tests | **165 pass**: core-common 48, core-crypto 38, app 79 | All logic. Run before the last two layout-only changes |
-| Android lint, all three modules | 0 issues | **An earlier build.** Not re-run on the final code (only the release build's fatal-issue check) |
-| Device tests, Android 17 (API 37) emulator, offline | 21 pass | **An earlier build.** Not re-run on the final code (the test sources still compile) |
-| Screen layouts, fake Telegram, Android 15 emulator with 16 KB memory pages | Checked, see below | Successive builds on the way to the final one |
-| Signed release APK | Builds; contents inspected | Final code. **Never launched** |
+| Check | Result |
+|---|---|
+| JVM unit, migration and screen tests | **254 pass**: core-common 60, core-crypto 45, app 149 |
+| Android lint, all three modules | No issues |
+| Device tests, Android 16 emulator, offline | **21 of 21 pass** |
+| Fake Telegram on Android 15 (16 KB pages) | Upgrade from 1.0.0 with real data, deleted-original preview and restore, recovery scan with the screen off, cancel and resume, video player in both orientations |
+| Signed release APK, Android 16, offline | Installed over the published 1.0.0, launched; main screens and Diagnostics checked (TDLib loads), no crashes |
 
-**Layouts checked on Android 15:** 360×800 dp (every screen, including sign-in and encryption
-setup with the keyboard open), 320×568, 360×800 at 200% text, 673×841 (unfolded foldable),
-1280×800 tablet landscape in dark mode, and 800×360 landscape with a camera cutout. The
-800×360 check used the previous side rail; the final compact rail was seen only at 568×320.
+On the Android 15 emulator, which uses Google's experimental 16 KB-page image, the first full
+device-test run passed 20 of 21 (the failure was a clean-up bug in the test, since fixed) and
+the UI tests then passed 9 of 9. The image also crashed natively three times (its system UI,
+once inside the app's just-in-time compiled code, and finally Android's system process), so the
+final full run was on Android 16.
+
+1.0.0's layout checks across window sizes weren't repeated for 1.1.0's new screens. They were
+checked on one 360×800 dp phone, and the video player at five sizes in tests.
 
 **Gaps. Treat these as untested:**
 
 * **Real Telegram:** sign-in, upload, download, deletion, private-chat checks and flood waits.
-* **The release (R8) APK at run time.** Minification can break behaviour that works in debug.
-* **Android 16** was not run. Android 15 and 17 were run only as described above.
-* TDLib, the face model and ML Kit were not loaded on the 16 KB-page device. Their
-  libraries' 16 KB alignment was checked statically.
+  The release APK was never signed in.
 * Physical phones, TalkBack, a real biometric prompt, and process kill or reboot on a device
   (resume logic is tested on the JVM).
 * Face grouping accuracy: no face photos were used.
@@ -281,5 +323,8 @@ setup with the keyboard open), 320×568, 360×800 at 200% text, 673×841 (unfold
 
 Download the APK from the repository's Releases page and open it on the phone (allow
 installing from your browser or file manager when asked). Then enter your own Telegram API
-ID and hash in the app; none are built in. Signing key fingerprint (SHA-256):
+ID and hash in the app; none are built in. It's signed with the same key as 1.0.0, so it
+installs over it: your settings, keys and backup index are upgraded in place. Restored copies
+now go to a `CloudGallery` folder (1.0.0 used `PrivateTelegramGallery`). Signing key
+fingerprint (SHA-256):
 `66:72:ED:F4:0D:6D:6A:1F:4B:84:30:55:6C:A8:D1:92:C8:93:0A:05:52:DA:46:8D:C1:C2:EA:B9:4B:BB:5A:AF`

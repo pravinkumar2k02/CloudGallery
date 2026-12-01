@@ -1,13 +1,16 @@
 package app.ptgallery.data.media
 
 import androidx.room.withTransaction
+import app.ptgallery.backup.BackupAlbums
+import app.ptgallery.backup.FolderMove
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
 import app.ptgallery.data.db.AlbumEntity
-import app.ptgallery.data.db.Availability
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.MediaOrigin
+import app.ptgallery.data.db.ObjectState
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.settings.SettingsStore
 import kotlinx.coroutines.sync.Mutex
@@ -15,12 +18,17 @@ import kotlinx.coroutines.sync.withLock
 
 data class ScanResult(val added: Int, val changed: Int, val removed: Int, val access: MediaAccess)
 
-/** Reconciles the database with what the platform currently lets the app see. */
+/**
+ * Reconciles the database with what the platform currently lets the app see. It only ever
+ * changes the device side: backups, their remote references and their albums are never
+ * removed because a local file went away.
+ */
 class MediaScanner(
     private val source: MediaSource,
     private val database: PtgDatabase,
     private val settings: SettingsStore,
     private val clock: () -> Long,
+    private val albums: BackupAlbums = BackupAlbums(database, clock),
 ) {
     private val mutex = Mutex()
 
@@ -33,10 +41,11 @@ class MediaScanner(
         var added = 0
         var changed = 0
         var removed = 0
+        var moved = false
 
         // Photo-picker grants are checked one by one, before the transaction because it is slow I/O.
         val pickedReadable = database.localMedia().snapshot()
-            .filter { it.origin == MediaOrigin.PHOTO_PICKER && it.availability != Availability.REMOVED }
+            .filter { it.origin == MediaOrigin.PHOTO_PICKER && it.availability != LocalAvailability.DELETED }
             .associate { it.mediaKey to (source.stamp(it.uri, it.origin) != null) }
 
         database.withTransaction {
@@ -58,27 +67,37 @@ class MediaScanner(
                 }
             }
 
+            // Includes items that couldn't be seen before, so they're settled once they can be.
             val missing = existing.values.filter {
-                it.origin == MediaOrigin.MEDIA_STORE && it.mediaKey !in seen && it.availability == Availability.AVAILABLE
+                it.origin == MediaOrigin.MEDIA_STORE && it.mediaKey !in seen && it.availability != LocalAvailability.DELETED
             }
             // With limited access, or an unmounted card, absence does not mean deletion.
             val (gone, hidden) = missing.partition { access == MediaAccess.FULL && it.volumeName in mounted }
-            if (hidden.isNotEmpty()) {
-                media.setAvailability(hidden.map { it.mediaKey }, Availability.INACCESSIBLE)
-            }
+            val unseen = if (access == MediaAccess.FULL) LocalAvailability.UNKNOWN else LocalAvailability.PERMISSION_LOST
+            hidden.filter { it.availability != unseen }.map { it.mediaKey }.chunked(BATCH)
+                .forEach { media.setAvailability(it, unseen) }
             removed = gone.size
             retire(gone)
 
             upserts.chunked(BATCH).forEach { media.upsert(it) }
+            val moves = upserts.mapNotNull { entity ->
+                val old = existing[entity.mediaKey] ?: return@mapNotNull null
+                if (old.bucketId == entity.bucketId || !entity.status.hasRemoteCopy) null else FolderMove(old.bucketId, entity)
+            }
+            if (moves.isNotEmpty()) {
+                albums.follow(moves)
+                moved = true
+            }
             upserts.filter { entity -> existing[entity.mediaKey]?.let { entity.contentMayHaveChanged(it) } == true }
                 .map { it.mediaKey }.chunked(BATCH).forEach { database.queue().forgetDismissals(it) }
             for ((key, readable) in pickedReadable) {
-                val availability = if (readable) Availability.AVAILABLE else Availability.INACCESSIBLE
+                // Whether a picked item was deleted or its grant withdrawn can't be told apart.
+                val availability = if (readable) LocalAvailability.AVAILABLE else LocalAvailability.UNKNOWN
                 media.setAvailability(listOf(key), availability)
             }
             rebuildAlbums()
         }
-        settings.update { it.copy(lastScanMs = scanId) }
+        settings.update { it.copy(lastScanMs = scanId, catalogDirty = it.catalogDirty || (moved && it.cloudBackupEnabled)) }
         ScanResult(added, changed, removed, access)
     }
 
@@ -95,21 +114,27 @@ class MediaScanner(
         items.map { it.mediaKey }
     }
 
+    /** Files confirmed deleted from the device. Their backups stay exactly as they are. */
     private suspend fun retire(gone: List<LocalMediaEntity>) {
         if (gone.isEmpty()) return
         val keys = gone.map { it.mediaKey }
         keys.chunked(BATCH).forEach { database.faces().deleteForMedia(it) }
-        keys.forEach { database.queue().delete(it) }
+        for (key in keys) {
+            database.queue().delete(key)
+            // A half-finished upload can't be completed without the file; its parts are cleaned up.
+            database.backup().objectsForMedia(key).filter { it.state == ObjectState.PENDING }
+                .forEach { database.backup().setObjectState(it.objectId, ObjectState.DELETE_PENDING, null) }
+        }
         // Rows with a backup are kept so identical content that reappears is not re-uploaded.
         val (withBackup, withoutBackup) = gone.partition { it.backupObjectId != null }
         withoutBackup.map { it.mediaKey }.chunked(BATCH).forEach { database.localMedia().delete(it) }
         withBackup.map { it.mediaKey }.chunked(BATCH)
-            .forEach { database.localMedia().setAvailability(it, Availability.REMOVED) }
+            .forEach { database.localMedia().setAvailability(it, LocalAvailability.DELETED) }
     }
 
     private suspend fun rebuildAlbums() {
         val albums = database.localMedia().snapshot()
-            .filter { it.availability == Availability.AVAILABLE }
+            .filter { it.availability == LocalAvailability.AVAILABLE }
             .groupBy { it.bucketId }
             .map { (bucket, items) ->
                 val cover = items.maxBy { it.takenAtMs }
@@ -133,16 +158,18 @@ class MediaScanner(
             takenAtMs = item.takenAtMs, dateModifiedSec = item.dateModifiedSec, generation = item.generation,
             width = item.width, height = item.height, durationMs = item.durationMs, bucketId = item.bucketId,
             bucketName = item.bucketName, relativePath = item.relativePath, systemFavorite = item.favorite,
-            availability = Availability.AVAILABLE, seenInScan = scanId,
+            availability = LocalAvailability.AVAILABLE, seenInScan = scanId,
         )
         if (!updated.contentMayHaveChanged(this)) return updated
-        // Possibly edited: send it through hashing again. Identical bytes are not re-uploaded.
-        val status = if (status == BackupStatus.BACKED_UP || status == BackupStatus.RESTORED) {
-            BackupStatus.DISCOVERED
-        } else {
-            status
-        }
-        return updated.copy(status = status, faceModelId = null)
+        // Possibly edited: send it through hashing and the size limit again. Identical bytes are
+        // not re-uploaded.
+        val reset = status == BackupStatus.BACKED_UP || status == BackupStatus.RESTORED || status.isSkipped
+        return updated.copy(
+            status = if (reset) BackupStatus.DISCOVERED else status,
+            // A skipped file that was measured again is still one to re-evaluate.
+            sizeSkipLifted = sizeSkipLifted || status.isSkipped,
+            faceModelId = null,
+        )
     }
 
     private fun LocalMediaEntity.contentMayHaveChanged(old: LocalMediaEntity) =

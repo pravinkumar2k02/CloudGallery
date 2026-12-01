@@ -2,6 +2,7 @@ package app.ptgallery.testing
 
 import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.common.telegram.TelegramCredentials
+import app.ptgallery.data.db.RemoteTaskKind
 import app.ptgallery.data.telegram.CredentialSource
 import app.ptgallery.data.telegram.CredentialStore
 import app.ptgallery.lock.AuthAvailability
@@ -11,7 +12,10 @@ import app.ptgallery.lock.BiometricAuthenticator
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 /** Scripted authentication results; anything unscripted is treated as a cancelled prompt. */
 class FakeAuthenticator : BiometricAuthenticator {
@@ -47,7 +51,11 @@ class InMemoryCredentials(private var value: TelegramCredentials? = null) : Cred
 /** Records what was scheduled and, like WorkManager would, runs the real engines. */
 class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
     val calls = CopyOnWriteArrayList<String>()
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val work = SupervisorJob()
+    private val scope = CoroutineScope(work + Dispatchers.IO)
+
+    /** Stops work that's still running, as the process ending would, before its database closes. */
+    fun shutDown() = runBlocking { work.cancelAndJoin() }
 
     private fun record(name: String) {
         calls += name
@@ -78,4 +86,23 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
     override fun cancelFaceIndex() = record("cancelFaces")
 
     override fun cancelUploads() = record("cancelUploads")
+
+    override suspend fun remoteTask(kind: RemoteTaskKind, runId: String, allowOnce: Boolean, delayMs: Long) {
+        record("task:$kind")
+        if (delayMs == 0L) scope.launch { harness().taskEngine(kind).run(runId) }
+    }
+
+    override fun cancelRemoteTask(kind: RemoteTaskKind) = record("cancelTask:$kind")
+
+    override suspend fun previews() {
+        record("previews")
+        scope.launch { harness().previews.processPending() }
+    }
+
+    override suspend fun openForViewing(objectId: String, allowOnce: Boolean) {
+        record("open:$objectId")
+        scope.launch { harness().restore.restore(objectId, allowOnce) }
+    }
+
+    override fun cancelOpen(objectId: String) = record("cancelOpen:$objectId")
 }

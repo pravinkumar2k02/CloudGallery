@@ -17,6 +17,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import app.ptgallery.MainActivity
 import app.ptgallery.R
+import app.ptgallery.data.db.RemoteTaskKind
 import java.util.UUID
 
 /** Notification text never includes file names or any other media detail. */
@@ -37,7 +38,14 @@ class BackupNotifications(private val context: Context) {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun progress(title: String, text: String, percent: Int?, workId: UUID, pausable: Boolean): Notification {
+    private fun progress(
+        title: String,
+        text: String,
+        percent: Int?,
+        cancel: PendingIntent,
+        pausable: Boolean,
+        cancelLabel: Int = R.string.action_cancel,
+    ): Notification {
         val builder = NotificationCompat.Builder(context, PROGRESS_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_backup)
             .setContentTitle(title)
@@ -54,18 +62,36 @@ class BackupNotifications(private val context: Context) {
             )
             builder.addAction(0, context.getString(R.string.action_pause), pause)
         }
-        builder.addAction(
-            0, context.getString(R.string.action_cancel),
-            WorkManager.getInstance(context).createCancelPendingIntent(workId),
-        )
+        builder.addAction(0, context.getString(cancelLabel), cancel)
         return builder.build()
     }
 
-    fun backupForeground(workId: UUID, text: String, percent: Int?): ForegroundInfo =
-        foreground(BACKUP_ID, progress(context.getString(R.string.notification_backup_title), text, percent, workId, true))
+    private fun stopWork(workId: UUID) = WorkManager.getInstance(context).createCancelPendingIntent(workId)
 
-    fun restoreForeground(workId: UUID, text: String, percent: Int?): ForegroundInfo =
-        foreground(RESTORE_ID, progress(context.getString(R.string.notification_restore_title), text, percent, workId, false))
+    fun backupForeground(workId: UUID, text: String, percent: Int?): ForegroundInfo = foreground(
+        BACKUP_ID,
+        progress(context.getString(R.string.notification_backup_title), text, percent, stopWork(workId), true),
+    )
+
+    fun restoreForeground(workId: UUID, text: String, percent: Int?): ForegroundInfo = foreground(
+        RESTORE_ID,
+        progress(context.getString(R.string.notification_restore_title), text, percent, stopWork(workId), false),
+    )
+
+    /** Cancel goes through the app, so the run is recorded as cancelled rather than interrupted. */
+    fun taskForeground(kind: RemoteTaskKind, text: String, percent: Int?): ForegroundInfo {
+        val sync = kind == RemoteTaskKind.SYNC
+        val title = context.getString(if (sync) R.string.notification_sync_title else R.string.notification_recovery_title)
+        val cancel = PendingIntent.getBroadcast(
+            context, TASK_REQUEST_CODE + kind.ordinal,
+            Intent(context, RemoteTaskCancelReceiver::class.java)
+                .setAction(RemoteTaskCancelReceiver.ACTION_CANCEL)
+                .putExtra(RemoteTaskCancelReceiver.EXTRA_KIND, kind.name),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val label = if (sync) R.string.action_cancel_sync else R.string.action_cancel_scan
+        return foreground(if (sync) SYNC_ID else RECOVERY_ID, progress(title, text, percent, cancel, false, label))
+    }
 
     private fun foreground(id: Int, notification: Notification): ForegroundInfo =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -98,5 +124,8 @@ class BackupNotifications(private val context: Context) {
         const val BACKUP_ID = 41
         const val RESTORE_ID = 42
         const val ATTENTION_ID = 43
+        const val SYNC_ID = 44
+        const val RECOVERY_ID = 45
+        private const val TASK_REQUEST_CODE = 10
     }
 }

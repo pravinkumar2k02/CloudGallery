@@ -3,6 +3,8 @@ package app.ptgallery.ui.backup
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.backup.BackupRepository
+import app.ptgallery.backup.EnqueueResult
+import app.ptgallery.backup.SizeLimitActions
 import app.ptgallery.backup.UploadSupervisor
 import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.common.backup.BackupMode
@@ -13,6 +15,7 @@ import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.common.telegram.displayedAuthState
 import app.ptgallery.data.db.BackupEventEntity
 import app.ptgallery.data.db.BackupObjectEntity
+import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.db.QueueItem
 import app.ptgallery.data.network.NetworkStatusProvider
@@ -49,8 +52,22 @@ data class BackupUiState(
     val telegramReady: Boolean = false,
     val paused: Boolean = false,
     val queue: List<QueueItem> = emptyList(),
+    /**
+     * Files left out of backup, over the size limit or of unknown size, plus ones that fit again
+     * but haven't been queued yet.
+     */
+    val skipped: List<LocalMediaEntity> = emptyList(),
+    val sizeLimitBytes: Long = 0,
     val message: String? = null,
-)
+) {
+    val overLimit: List<LocalMediaEntity> get() = skipped.filter { it.status == BackupStatus.SKIPPED_SIZE_LIMIT }
+    val needsAttention: List<LocalMediaEntity> get() = skipped.filter { it.status == BackupStatus.SIZE_UNKNOWN }
+    val fitsAgain: List<LocalMediaEntity> get() = skipped.filter { it.sizeSkipLifted }
+
+    /** What the size-limit list shows: skipped files, and ones waiting to be re-evaluated. */
+    val sizeLimitList: List<LocalMediaEntity>
+        get() = skipped.filter { it.status == BackupStatus.SKIPPED_SIZE_LIMIT || it.sizeSkipLifted }
+}
 
 fun AppSettings.policyDescription(): String = when (backupMode) {
     BackupMode.WIFI_ONLY -> "Wi-Fi only" + if (allowMeteredWifi) ", including metered Wi-Fi" else ", unmetered"
@@ -69,13 +86,22 @@ class BackupViewModel @Inject constructor(
     gateway: TelegramGateway,
     vaults: VaultRepository,
     credentials: CredentialStore,
+    private val sizeLimits: SizeLimitActions,
 ) : ViewModel() {
 
     private val message = MutableStateFlow<String?>(null)
 
+    private data class Data(
+        val objects: List<BackupObjectEntity>,
+        val bytes: Long,
+        val queue: List<QueueItem>,
+        val skipped: List<LocalMediaEntity>,
+    )
+
     private val data = combine(
         database.backup().observeComplete(), database.backup().observeEncryptedBytes(), database.queue().observeItems(),
-    ) { objects, bytes, queue -> Triple(objects, bytes, queue) }
+        database.localMedia().observeSkipped(),
+    ) { objects, bytes, queue, skipped -> Data(objects, bytes, queue, skipped) }
 
     private val environment = combine(
         settings.settings, network.changes.onStart { emit(network.current()) }, gateway.authState, vaults.status,
@@ -84,8 +110,9 @@ class BackupViewModel @Inject constructor(
         Triple(current, auth, vault.isConfigured)
     }.flowOn(Dispatchers.IO) // Reading stored credentials decrypts them with a Keystore key.
 
-    val state: StateFlow<BackupUiState> = combine(data, environment, message) { (objects, bytes, queue), (current, auth, vault), text ->
-        val latest = latestVersions(objects)
+    val state: StateFlow<BackupUiState> = combine(data, environment, message) { backups, (current, auth, vault), text ->
+        val queue = backups.queue
+        val latest = latestVersions(backups.objects)
         val pending = queue.count { it.status.isPending || it.status == BackupStatus.PAUSED }
         BackupUiState(
             loading = false,
@@ -93,7 +120,7 @@ class BackupViewModel @Inject constructor(
             backedUpVideos = latest.count { it.kind == MediaKind.VIDEO },
             pending = pending,
             failed = queue.count { it.status.isFailed },
-            encryptedBytes = bytes,
+            encryptedBytes = backups.bytes,
             policy = current.policyDescription(),
             lastSuccessMs = current.lastSuccessfulBackupMs,
             nextCondition = nextCondition(current, auth, vault, pending),
@@ -104,6 +131,8 @@ class BackupViewModel @Inject constructor(
                 (auth == TelegramAuthState.Initializing && current.telegramWasAuthorized),
             paused = current.queuePaused,
             queue = queue,
+            skipped = backups.skipped,
+            sizeLimitBytes = current.maxBackupFileBytes,
             message = text,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupUiState())
@@ -111,9 +140,11 @@ class BackupViewModel @Inject constructor(
     val history: StateFlow<List<BackupEventEntity>?> = database.events().observeRecent(500)
         .stateIn<List<BackupEventEntity>?>(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** The newest version of each item that Telegram still holds. */
     private fun latestVersions(objects: List<BackupObjectEntity>): List<BackupObjectEntity> {
-        val superseded = objects.mapNotNullTo(HashSet()) { it.previousObjectId }
-        return objects.filter { it.objectId !in superseded }
+        val usable = objects.filter { it.remoteAvailability.isUsable }
+        val superseded = usable.mapNotNullTo(HashSet()) { it.previousObjectId }
+        return usable.filter { it.objectId !in superseded }
     }
 
     private fun nextCondition(current: AppSettings, auth: TelegramAuthState, vault: Boolean, pending: Int): String {
@@ -150,9 +181,24 @@ class BackupViewModel @Inject constructor(
             val waiting = database.queue().all()
                 .filter { it.status != BackupStatus.PAUSED && it.status != BackupStatus.DISCOVERED && !it.status.isActive }
                 .map { it.mediaKey }
-            val count = (unqueued + waiting).chunked(500).sumOf { repository.enqueue(it, userInitiated = true) }
+            val result = (unqueued + waiting).chunked(500)
+                .fold(EnqueueResult()) { total, keys -> total + repository.enqueueDetailed(keys, userInitiated = true) }
             scheduler.backupNow()
-            message.value = if (count > 0) "Backing up $count items" else "Nothing new to back up"
+            val skipped = if (result.skipped > 0) ". ${result.skipped} skipped by the size limit" else ""
+            message.value =
+                (if (result.queued > 0) "Backing up ${Formats.counted(result.queued, "item")}" else "Nothing new to back up") +
+                    skipped
+        }
+    }
+
+    fun reevaluateSkipped() {
+        viewModelScope.launch {
+            val result = sizeLimits.reevaluate()
+            message.value = if (result.queued > 0) {
+                "Queued ${Formats.counted(result.queued, "file that now fits", "files that now fit")} the limit"
+            } else {
+                "No skipped files can be queued with the current limit"
+            }
         }
     }
 

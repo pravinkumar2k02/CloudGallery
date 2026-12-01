@@ -7,13 +7,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CalendarViewMonth
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -24,7 +25,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,12 +33,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.ptgallery.common.gallery.TimelineGrouping
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.media.MediaAccess
+import app.ptgallery.ui.common.AppTopBar
 import app.ptgallery.ui.common.EmptyState
 import app.ptgallery.ui.common.MessageEffect
 import app.ptgallery.ui.common.SkeletonGrid
@@ -75,6 +74,7 @@ fun MediaCollectionScreen(
     navigationIcon: @Composable () -> Unit = {},
     actions: @Composable () -> Unit = {},
     header: (@Composable () -> Unit)? = null,
+    gridState: LazyGridState = rememberLazyGridState(),
 ) {
     val snackbar = remember { SnackbarHostState() }
     MessageEffect(state.message, snackbar, callbacks.messageShown)
@@ -94,11 +94,7 @@ fun MediaCollectionScreen(
                     onDeleteFromDevice = callbacks.deleteFromDevice,
                 )
             } else {
-                TopAppBar(
-                    title = { Text(title, Modifier.semantics { heading() }) },
-                    navigationIcon = navigationIcon,
-                    actions = { actions() },
-                )
+                AppTopBar(title, navigationIcon, actions, showSettings = true)
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -120,7 +116,7 @@ fun MediaCollectionScreen(
 
                     else -> MediaGrid(
                         items, grouping, state.selection, callbacks.open, callbacks.toggle, callbacks.toggleAll,
-                        contentPadding = PaddingValues(bottom = 24.dp), header = header,
+                        contentPadding = PaddingValues(bottom = 24.dp), header = header, state = gridState,
                     )
                 }
             }
@@ -165,7 +161,6 @@ fun TimelineScreen(
     callbacks: GalleryCallbacks,
     onGrouping: (TimelineGrouping) -> Unit,
     onSearch: () -> Unit,
-    onSettings: () -> Unit,
 ) {
     var groupingMenu by remember { mutableStateOf(false) }
     MediaCollectionScreen(
@@ -192,7 +187,6 @@ fun TimelineScreen(
                     )
                 }
             }
-            IconButton(onClick = onSettings, Modifier.testTag("open-settings")) { Icon(Icons.Default.Settings, "Settings") }
         },
     )
 }

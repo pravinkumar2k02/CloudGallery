@@ -636,8 +636,16 @@ class TdlibGateway(
             is Outcome.Failure -> return result
         }
         val wanted = minOf(length.toLong(), document.sizeBytes)
-        val downloaded = request(PREFIX_TIMEOUT_MS) {
-            it.downloadFile(fileId, priority = 1, offset = 0, limit = wanted, synchronous = true)
+        var finished = false
+        val downloaded = try {
+            request(PREFIX_TIMEOUT_MS) {
+                it.downloadFile(fileId, priority = 1, offset = 0, limit = wanted, synchronous = true)
+            }.also { finished = it is Outcome.Success }
+        } finally {
+            // Cancelled, timed out or failed: TDLib mustn't keep downloading in the background.
+            if (!finished) {
+                withContext(NonCancellable) { session?.client?.cancelDownloadFile(fileId, onlyIfPending = false) }
+            }
         }
         return when (downloaded) {
             is Outcome.Failure -> downloaded

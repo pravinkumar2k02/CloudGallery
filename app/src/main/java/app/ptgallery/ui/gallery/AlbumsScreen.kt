@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.ptgallery.ui.common.EmptyState
+import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.common.SkeletonGrid
@@ -47,7 +48,7 @@ fun AlbumsScreen(state: GalleryUiState, onOpen: (String) -> Unit) {
     val folders = remember(state.albums) {
         state.albums.map { AlbumTile(it.bucketId, it.name, it.itemCount, it.coverUri, it.relativePath) }
     }
-    ScreenScaffold("Albums") { padding ->
+    ScreenScaffold("Albums", showSettings = true) { padding ->
         when {
             state.loading -> SkeletonGrid(Modifier.padding(padding))
             folders.isEmpty() -> Box(Modifier.padding(padding)) {
@@ -80,7 +81,7 @@ private fun AlbumCard(album: AlbumTile, onOpen: (String) -> Unit) {
         )
         Text(album.title, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            "${album.count} items", style = MaterialTheme.typography.bodySmall,
+            Formats.counted(album.count, "item"), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

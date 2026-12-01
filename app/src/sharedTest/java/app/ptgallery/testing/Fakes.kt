@@ -19,11 +19,14 @@ import app.ptgallery.data.network.NetworkStatusProvider
 import app.ptgallery.data.security.DeviceCipher
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.preview.Thumbnail
+import app.ptgallery.preview.ThumbnailMaker
 import app.ptgallery.restore.ExistingMedia
 import app.ptgallery.restore.LocationStripper
 import app.ptgallery.restore.MediaExporter
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -99,18 +102,30 @@ class FakeMediaSource : MediaSource {
         kind: MediaKind = MediaKind.PHOTO,
         bucket: String = "Camera",
         takenAtMs: Long = 1_700_000_000_000,
+        mimeType: String = if (kind == MediaKind.PHOTO) "image/jpeg" else "video/mp4",
+        /** What MediaStore reports; -1 when the size can't be determined. */
+        reportedSize: Long = bytes.size.toLong(),
     ): String {
         val id = nextId++
         val key = "ms:external:$id"
+        val collection = if (kind == MediaKind.PHOTO) "images" else "video"
         val media = ScannedMedia(
-            key, "content://media/external/$id", id, "external", MediaOrigin.MEDIA_STORE, kind, name,
-            if (kind == MediaKind.PHOTO) "image/jpeg" else "video/mp4", bytes.size.toLong(), takenAtMs, takenAtMs / 1000,
+            key, "content://media/external/$collection/media/$id", id, "external", MediaOrigin.MEDIA_STORE, kind, name,
+            mimeType, reportedSize, takenAtMs, takenAtMs / 1000,
             takenAtMs / 1000, 1, 100, 100, if (kind == MediaKind.VIDEO) 5_000 else 0, "external:$bucket", bucket,
             "DCIM/$bucket/", false,
         )
         entries[key] = Entry(media, bytes)
         return key
     }
+
+    /** The item's folder changes in place, as when a gallery app moves a file. */
+    fun move(key: String, bucket: String) {
+        val entry = entries.getValue(key)
+        entry.media = entry.media.copy(bucketId = "external:$bucket", bucketName = bucket, relativePath = "DCIM/$bucket/")
+    }
+
+    fun uri(key: String): String = entries.getValue(key).media.uri
 
     fun modify(key: String, bytes: ByteArray) {
         val entry = entries.getValue(key)
@@ -166,6 +181,28 @@ class FakeExporter(private val directory: File) : MediaExporter {
     }
 
     override suspend fun delete(uri: String) = items.removeAll { it.uri == uri }
+}
+
+/** Bytes that pass the JPEG checks: start-of-image marker, a payload, end-of-image marker. */
+fun fakeJpeg(payload: String): ByteArray =
+    byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + payload.toByteArray() +
+        byteArrayOf(0xFF.toByte(), 0xD9.toByte())
+
+/** Stands in for Android's image and video decoders. */
+class FakeThumbnailMaker : ThumbnailMaker {
+    @Volatile var supported = true
+    val fromMediaCalls = CopyOnWriteArrayList<String>()
+    val fromFileCalls = CopyOnWriteArrayList<String>()
+
+    override suspend fun fromMedia(uri: String, kind: MediaKind, mimeType: String): Thumbnail? {
+        fromMediaCalls += uri
+        return if (supported) Thumbnail(fakeJpeg("thumbnail of $uri"), 32, 24) else null
+    }
+
+    override suspend fun fromFile(file: File, kind: MediaKind): Thumbnail? {
+        fromFileCalls += file.name
+        return if (supported) Thumbnail(fakeJpeg("thumbnail of ${file.name}"), 32, 24) else null
+    }
 }
 
 class FakeStripper : LocationStripper {

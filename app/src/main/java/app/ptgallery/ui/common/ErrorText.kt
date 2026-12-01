@@ -130,5 +130,7 @@ object ErrorText {
         BackupStatus.REMOTE_DELETED -> "Removed from backup"
         BackupStatus.RESTORING -> "Restoring"
         BackupStatus.RESTORED -> "Backed up and restored"
+        BackupStatus.SKIPPED_SIZE_LIMIT -> "Skipped: exceeds backup size limit"
+        BackupStatus.SIZE_UNKNOWN -> "Needs attention: size unknown"
     }
 }

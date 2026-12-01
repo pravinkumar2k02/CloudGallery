@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PrivateTelegramGallery"
+rootProject.name = "CloudGallery"
 include(":core-common", ":core-crypto", ":app")

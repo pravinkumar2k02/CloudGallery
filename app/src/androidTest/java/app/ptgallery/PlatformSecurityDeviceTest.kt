@@ -111,7 +111,8 @@ class PlatformSecurityDeviceTest {
             execSQL("INSERT INTO backup_events (atMs,type,bytes,onMobile) VALUES (1,'ITEM_BACKED_UP',9,0)")
             close()
         }
-        val migrated = migrations.runMigrationsAndValidate(name, 2, true, Migrations.V1_V2)
+        // Validates every step up to the current schema on this device's SQLite.
+        val migrated = migrations.runMigrationsAndValidate(name, 3, true, *Migrations.ALL)
         migrated.query("SELECT name, itemCount FROM albums").use {
             assertTrue(it.moveToFirst())
             assertEquals("Camera", it.getString(0))

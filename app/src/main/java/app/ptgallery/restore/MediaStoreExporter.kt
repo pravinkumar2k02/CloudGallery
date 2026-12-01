@@ -94,7 +94,7 @@ class MediaStoreExporter(private val context: Context) : MediaExporter {
     }
 
     companion object {
-        const val APP_FOLDER = "PrivateTelegramGallery"
+        const val APP_FOLDER = "CloudGallery"
 
         private fun safeName(name: String): String =
             name.replace(Regex("[\\\\/\\u0000-\\u001f]"), "_").trim('.', ' ').take(180).ifEmpty { "restored" }

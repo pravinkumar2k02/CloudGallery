@@ -2,6 +2,7 @@ package app.ptgallery.crypto
 
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.error.AppException
+import app.ptgallery.common.io.Hashing
 import app.ptgallery.common.io.hexToBytes
 import app.ptgallery.common.io.toHex
 import app.ptgallery.common.model.MediaKind
@@ -9,6 +10,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
+import java.util.Base64
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.serialization.SerializationException
@@ -30,6 +32,8 @@ data class MediaMetadata(
     val favorite: Boolean = false,
     /** True when the platform withheld location EXIF because the permission was not granted. */
     val locationMayBeRedacted: Boolean = false,
+    /** Stable backup album id (see [CatalogAlbum]); empty in backups made before albums had ids. */
+    val albumId: String = "",
 )
 
 @Serializable
@@ -60,6 +64,11 @@ data class CatalogObject(
     val metadata: MediaMetadata,
     val createdAtMs: Long,
     val parts: List<CatalogPart> = emptyList(),
+    /**
+     * Only in the encrypted header of the first part, never in a catalog: a small thumbnail, so
+     * that a preview needs only the first bytes of that part.
+     */
+    val preview: EmbeddedPreview? = null,
 ) {
     /** Stored in each part header so objects can be rebuilt without a catalog. */
     fun encodeForPart(): ByteArray = CatalogCodec.json.encodeToString(serializer(), copy(parts = emptyList()))
@@ -76,6 +85,66 @@ data class CatalogObject(
 
         fun decodeFromPart(bytes: ByteArray): CatalogObject =
             CatalogCodec.parse { CatalogCodec.json.decodeFromString(serializer(), bytes.toString(Charsets.UTF_8)) }
+    }
+}
+
+/**
+ * A JPEG thumbnail padded to a fixed length, so its size says nothing about the picture. It is
+ * kept small enough for a part header to stay within the first 64 KiB, which older versions
+ * read in their recovery scan.
+ */
+@Serializable
+data class EmbeddedPreview(val jpeg: String, val width: Int, val height: Int, val padding: String = "") {
+    /** The thumbnail bytes, or null if they are not a plausible JPEG. */
+    fun decode(): ByteArray? {
+        val bytes = runCatching { Base64.getDecoder().decode(jpeg) }.getOrNull() ?: return null
+        return bytes.takeIf { it.size in 4..MAX_JPEG_BYTES && isJpeg(it) }
+    }
+
+    companion object {
+        const val MAX_JPEG_BYTES = 30 * 1024
+
+        /**
+         * Base64 length of [MAX_JPEG_BYTES] plus room for the written dimensions: the picture, its
+         * padding and both numbers always add up to exactly this.
+         */
+        private const val PADDED_LENGTH = (MAX_JPEG_BYTES + 2) / 3 * 4 + 12
+        private const val MAX_DIMENSION = 999_999
+
+        fun isJpeg(bytes: ByteArray): Boolean =
+            bytes.size >= 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
+
+        fun of(jpegBytes: ByteArray, width: Int, height: Int): EmbeddedPreview {
+            require(isJpeg(jpegBytes) && jpegBytes.size <= MAX_JPEG_BYTES) { "Not a small JPEG" }
+            require(width in 0..MAX_DIMENSION && height in 0..MAX_DIMENSION) { "Implausible thumbnail size" }
+            val encoded = Base64.getEncoder().encodeToString(jpegBytes)
+            val padding = PADDED_LENGTH - encoded.length - width.toString().length - height.toString().length
+            return EmbeddedPreview(encoded, width, height, "0".repeat(padding))
+        }
+    }
+}
+
+/** One backed-up album. Its id is stable and independent of any device's folder ids. */
+@Serializable
+data class CatalogAlbum(
+    val id: String,
+    val name: String,
+    val relativePath: String = "",
+    val createdAtMs: Long = 0,
+    val updatedAtMs: Long = 0,
+    val objectIds: List<String> = emptyList(),
+) {
+    companion object {
+        private val ID = Regex("[0-9a-f]{32}")
+
+        fun isValidId(id: String): Boolean = ID.matches(id)
+
+        /**
+         * The id for an album known only by name and folder (backups made before ids existed).
+         * It's derived from them, so importing the same backup twice yields the same album.
+         */
+        fun legacyId(relativePath: String, name: String): String =
+            Hashing.sha256Hex("ptg-legacy-album\n$relativePath\n$name".toByteArray(Charsets.UTF_8)).take(32)
     }
 }
 
@@ -99,6 +168,11 @@ data class Catalog(
     val people: List<CatalogPerson> = emptyList(),
     /** Redundant count checked after decoding to catch a truncated or edited manifest. */
     val objectCount: Int = objects.size,
+    /**
+     * Albums and their members. Added without a schema change so that older versions can still
+     * read newer catalogs; a catalog without it has its albums derived from object metadata.
+     */
+    val albums: List<CatalogAlbum> = emptyList(),
 ) {
     companion object {
         const val SCHEMA = 1

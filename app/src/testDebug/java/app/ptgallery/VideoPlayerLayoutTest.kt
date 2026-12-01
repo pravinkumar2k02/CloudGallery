@@ -1,0 +1,297 @@
+package app.ptgallery
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.percentOffset
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import app.ptgallery.ui.viewer.AutoHideControls
+import app.ptgallery.ui.viewer.CONTROLS_TIMEOUT_MS
+import app.ptgallery.ui.viewer.VideoControlsActions
+import app.ptgallery.ui.viewer.VideoControlsState
+import app.ptgallery.ui.viewer.VideoPlayerLayout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * The video controls on small and large phones, in landscape and on a tablet, with gesture
+ * navigation, three-button navigation and a camera cutout: nothing overlaps anything.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class VideoPlayerLayoutTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val buttons = listOf("video-rewind", "video-play", "video-forward", "video-subtitles", "video-rotate", "video-mute")
+    private val sliders = listOf("video-seek", "video-volume")
+    private val labels = listOf("video-position", "video-duration")
+
+    private class Calls {
+        val seeks = ArrayList<Long>()
+        val volumes = ArrayList<Float>()
+        val dragging = ArrayList<Boolean>()
+        var taps = 0
+        val actions = VideoControlsActions(
+            playPause = {}, seekTo = { seeks += it }, skip = {}, setVolume = { volumes += it }, toggleMute = {},
+            toggleSubtitles = {}, rotate = {}, retry = {}, tapVideo = { taps++ }, dragging = { dragging += it },
+        )
+    }
+
+    private val state = VideoControlsState(
+        positionMs = 3_600_000, durationMs = 5_400_000, playing = true, volume = 0.5f, hasSubtitles = true,
+    )
+
+    private fun show(insets: WindowInsets, calls: Calls = Calls(), visible: () -> Boolean = { true }) {
+        compose.setContent {
+            VideoPlayerLayout(state, calls.actions, visible(), controlInsets = insets, topBarHeight = 64.dp) {
+                Box(it.testTag("surface"))
+            }
+        }
+    }
+
+    private fun bounds(tag: String): DpRect = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+
+    /** The area a control is drawn in. Material 3 widens only the sliders' accessibility bounds. */
+    private fun layoutBounds(tag: String): DpRect {
+        val node = compose.onNodeWithTag(tag).fetchSemanticsNode()
+        val rect = node.layoutInfo.coordinates.boundsInRoot()
+        return with(node.layoutInfo.density) {
+            DpRect(rect.left.toDp(), rect.top.toDp(), rect.right.toDp(), rect.bottom.toDp())
+        }
+    }
+
+    /**
+     * Where touches land. A slider is drawn 44 dp tall; Compose extends touch areas to at least
+     * 48 dp, which another test checks by touching just outside the drawing.
+     */
+    private fun touchBounds(tag: String): DpRect {
+        if (tag !in sliders) return bounds(tag)
+        val drawn = layoutBounds(tag)
+        val x = maxOf(0.dp, (48.dp - drawn.width) / 2)
+        val y = maxOf(0.dp, (48.dp - drawn.height) / 2)
+        return DpRect(drawn.left - x, drawn.top - y, drawn.right + x, drawn.bottom + y)
+    }
+
+    private fun overlap(a: DpRect, b: DpRect) =
+        a.left < b.right - SLACK && b.left < a.right - SLACK && a.top < b.bottom - SLACK && b.top < a.bottom - SLACK
+
+    private fun gap(a: DpRect, b: DpRect): Dp = maxOf(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom)
+
+    /** Every rule that must hold whatever the screen and system bars look like. */
+    private fun assertWellLaidOut(left: Dp = 0.dp, right: Dp = 0.dp, bottom: Dp = 0.dp) {
+        val screen = compose.onRoot().getUnclippedBoundsInRoot()
+        val controlTags = buttons + sliders + labels
+        // Both what a screen reader outlines and where touches land must be clear.
+        for (all in listOf(controlTags.associateWith(::bounds), controlTags.associateWith(::touchBounds))) {
+            for ((tag, rect) in all) {
+                assertTrue("$tag $rect left of the safe area", rect.left >= left - SLACK)
+                assertTrue("$tag $rect right of the safe area", rect.right <= screen.right - right + SLACK)
+                assertTrue("$tag $rect under the navigation bar", rect.bottom <= screen.bottom - bottom + SLACK)
+            }
+            for (i in controlTags.indices) {
+                for (j in i + 1 until controlTags.size) {
+                    val one = controlTags[i]
+                    val other = controlTags[j]
+                    assertTrue("$one overlaps $other", !overlap(all.getValue(one), all.getValue(other)))
+                }
+            }
+        }
+        val targets = (buttons + sliders).associateWith(::touchBounds)
+        for ((tag, rect) in targets) {
+            assertTrue("$tag is ${rect.width} × ${rect.height}", rect.height >= 48.dp - SLACK && rect.width >= 48.dp - SLACK)
+        }
+        val names = targets.keys.toList()
+        for (i in names.indices) {
+            for (j in i + 1 until names.size) {
+                val space = gap(targets.getValue(names[i]), targets.getValue(names[j]))
+                assertTrue("${names[i]} and ${names[j]} are $space apart", space >= 8.dp - SLACK)
+            }
+        }
+        val picture = bounds("video-area")
+        val controls = bounds("video-controls")
+        assertTrue("controls cover the picture: $picture $controls", picture.bottom <= controls.top + SLACK)
+        assertTrue("picture hidden: $picture", picture.height >= 96.dp)
+        compose.onNodeWithTag("video-volume").assertContentDescriptionEquals("Volume")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun `a small phone in portrait with gesture navigation`() {
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp))
+        assertWellLaidOut(bottom = 24.dp)
+        assertTrue("a full-width volume slider", touchBounds("video-volume").width >= 360.dp * 0.7f)
+        assertTrue("a full-width seek bar", touchBounds("video-seek").width >= 360.dp * 0.5f)
+        assertTrue("volume has its own row", bounds("video-volume").top >= bounds("video-play").bottom)
+        assertTrue("seek bar above the buttons", bounds("video-seek").bottom <= bounds("video-play").top)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-port-mdpi")
+    fun `a large phone in portrait with three-button navigation`() {
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 48.dp))
+        assertWellLaidOut(bottom = 48.dp)
+        assertTrue(touchBounds("video-volume").width >= 412.dp * 0.7f)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun `a phone in landscape with a camera cutout and side navigation buttons`() {
+        show(WindowInsets(32.dp, 0.dp, 48.dp, 0.dp))
+        assertWellLaidOut(left = 32.dp, right = 48.dp)
+        val picture = bounds("video-area")
+        assertTrue("height is scarce, so the top bar lies over the picture: $picture", picture.height >= 360.dp * 0.5f)
+        val play = bounds("video-play")
+        val volume = bounds("video-volume")
+        assertTrue("volume sits beside the buttons", volume.left >= play.right && volume.top < play.bottom)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
+    fun `a tablet in landscape puts every control in one row`() {
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 48.dp))
+        assertWellLaidOut(bottom = 48.dp)
+        val play = bounds("video-play")
+        listOf("video-seek", "video-volume", "video-rotate").forEach {
+            assertTrue(it, bounds(it).top < play.bottom && bounds(it).bottom > play.top)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h1280dp-port-mdpi")
+    fun `a tablet in portrait with gesture navigation`() {
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp))
+        assertWellLaidOut(bottom = 24.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun `the seek bar changes only the position and the volume slider only the volume`() {
+        val calls = Calls()
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp), calls)
+
+        compose.onNodeWithTag("video-seek").performTouchInput { click(percentOffset(0.75f, 0.5f)) }
+        compose.waitForIdle()
+        assertEquals(1, calls.seeks.size)
+        assertTrue("sought to ${calls.seeks[0]}", calls.seeks[0] in 3_500_000L..4_600_000L)
+        assertTrue(calls.volumes.isEmpty())
+
+        compose.onNodeWithTag("video-volume").performTouchInput { click(percentOffset(0.25f, 0.5f)) }
+        compose.waitForIdle()
+        assertEquals(1, calls.seeks.size)
+        assertTrue("volume ${calls.volumes}", calls.volumes.last() in 0.15f..0.35f)
+        assertEquals("each drag is reported and ended", listOf(true, false, true, false), calls.dragging)
+
+        // The whole 48 dp target responds, also just outside the 44 dp drawing.
+        val seek = layoutBounds("video-seek")
+        val volume = layoutBounds("video-volume")
+        assertTrue("$seek", seek.height < 48.dp)
+        compose.onRoot().performTouchInput {
+            click(Offset((seek.left + (seek.right - seek.left) * 0.75f).toPx(), (seek.top - 1.5.dp).toPx()))
+        }
+        compose.onRoot().performTouchInput {
+            // Away from the thumb at 50%: a touch there changes nothing.
+            click(Offset((volume.left + (volume.right - volume.left) * 0.75f).toPx(), (volume.bottom + 1.5.dp).toPx()))
+        }
+        compose.waitForIdle()
+        assertEquals("seek touches ${calls.seeks}", 2, calls.seeks.size)
+        assertEquals("volume touches ${calls.volumes}", 2, calls.volumes.size)
+        assertEquals("touches there don't reach the picture", 0, calls.taps)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun `one tap on the picture toggles the controls and the picture doesn't jump`() {
+        val calls = Calls()
+        var visible by mutableStateOf(true)
+        compose.setContent {
+            VideoPlayerLayout(
+                state,
+                VideoControlsActions(
+                    {}, {}, {}, {}, {}, {}, {}, {},
+                    tapVideo = {
+                        visible = !visible
+                        calls.actions.tapVideo()
+                    },
+                    dragging = {},
+                ),
+                visible, topBarHeight = 64.dp,
+            ) { Box(it.testTag("surface")) }
+        }
+        val before = bounds("video-area")
+
+        compose.onNodeWithTag("video-tap").performClick()
+        compose.onNodeWithTag("video-controls").assertDoesNotExist()
+        assertEquals(before, bounds("video-area"))
+        compose.onNodeWithTag("video-tap").performClick()
+
+        compose.onNodeWithTag("video-controls").assertExists()
+        assertEquals(2, calls.taps)
+    }
+
+    @Test fun `controls hide after a pause, but not while dragging and not right after use`() {
+        var dragging by mutableStateOf(false)
+        var interactions by mutableIntStateOf(0)
+        var hidden = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            AutoHideControls(visible = true, playing = true, dragging, interactions, enabled = true) { hidden++ }
+        }
+        // A change is applied and recomposed on the next frame, as it would be on screen.
+        fun change(block: () -> Unit) {
+            compose.runOnUiThread {
+                block()
+                Snapshot.sendApplyNotifications()
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        fun wait(ms: Long) = compose.mainClock.advanceTimeBy(ms)
+        compose.mainClock.advanceTimeByFrame()
+
+        wait(CONTROLS_TIMEOUT_MS - 500)
+        assertEquals(0, hidden)
+        change { interactions++ } // Used: the timer starts again.
+        wait(CONTROLS_TIMEOUT_MS - 500)
+        assertEquals(0, hidden)
+        wait(700)
+        assertEquals(1, hidden)
+
+        change { dragging = true }
+        wait(CONTROLS_TIMEOUT_MS * 3)
+        assertEquals("never while dragging", 1, hidden)
+        change { dragging = false }
+        wait(CONTROLS_TIMEOUT_MS + 200)
+        assertEquals(2, hidden)
+    }
+
+    private companion object {
+        val SLACK = 0.5.dp
+    }
+}

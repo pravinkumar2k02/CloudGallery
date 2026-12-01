@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -53,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +67,7 @@ import app.ptgallery.faces.PersonSummary
 import app.ptgallery.ui.common.ConfirmDialog
 import app.ptgallery.ui.common.EmptyState
 import app.ptgallery.ui.common.FormColumn
+import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.MessageEffect
 import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
@@ -73,7 +75,6 @@ import app.ptgallery.ui.common.SkeletonGrid
 import app.ptgallery.ui.common.SwitchRow
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import coil.request.videoFrameMillis
 import coil.size.Size
 import coil.transform.Transformation
 
@@ -104,7 +105,8 @@ class FaceCropTransformation(
 fun FaceImage(face: FaceView, media: LocalMediaEntity?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-        if (media == null) {
+        // Faces only come from still photos; anything else is never shown here.
+        if (media == null || media.kind != MediaKind.PHOTO) {
             Icon(Icons.Default.Face, contentDescription = null)
         } else {
             val request = remember(media.uri, face.face.faceId) {
@@ -114,7 +116,6 @@ fun FaceImage(face: FaceView, media: LocalMediaEntity?, modifier: Modifier = Mod
                     .size(CROP_SOURCE_PX)
                     .allowHardware(false)
                     .transformations(FaceCropTransformation(box.left, box.top, box.right, box.bottom))
-                    .apply { if (media.kind == MediaKind.VIDEO && box.frameTimeMs >= 0) videoFrameMillis(box.frameTimeMs) }
                     .build()
             }
             AsyncImage(request, contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -153,7 +154,7 @@ fun PeopleScreen(
     viewModel: PeopleViewModel,
     state: PeopleUiState,
     onOpenPerson: (Long) -> Unit,
-    onSettings: () -> Unit,
+    onFaceOptions: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     MessageEffect(state.message, snackbar, viewModel::messageShown)
@@ -180,8 +181,11 @@ fun PeopleScreen(
                     },
                 ) { Text("Merge") }
             }
-            IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Face grouping settings") }
+            IconButton(onClick = onFaceOptions, Modifier.testTag("face-options")) {
+                Icon(Icons.Default.Tune, "Face grouping options")
+            }
         },
+        showSettings = selection.isEmpty(),
     ) { padding ->
         when {
             state.loading -> SkeletonGrid(Modifier.padding(padding))
@@ -203,7 +207,7 @@ fun PeopleScreen(
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column {
                         if (state.enabled && state.indexed < state.total) {
-                            Text("Analysed ${state.indexed} of ${state.total} items on this device.")
+                            Text("Analysed ${state.indexed} of ${state.total} photos on this device.")
                             LinearProgressIndicator(
                                 progress = { if (state.total == 0) 0f else state.indexed / state.total.toFloat() },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -266,7 +270,8 @@ private fun PersonTile(
     Column(
         Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select to merge")
             .semantics(mergeDescendants = true) {
-                contentDescription = "$name, ${person.mediaKeys.size} items" + if (person.hidden) ", hidden" else ""
+                contentDescription = "$name, ${Formats.counted(person.mediaKeys.size, "photo")}" +
+                    if (person.hidden) ", hidden" else ""
                 selected = isSelected
             },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -282,7 +287,7 @@ private fun PersonTile(
             }
         }
         Text(name, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("${person.mediaKeys.size} items", style = MaterialTheme.typography.bodySmall)
+        Text(Formats.counted(person.mediaKeys.size, "photo"), style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -317,6 +322,7 @@ fun PersonScreen(
                 DropdownMenuItem(text = { Text("Delete group…") }, onClick = { menu = false; deleting = true })
             }
         },
+        showSettings = selection.isEmpty(),
     ) { padding ->
         if (person == null) {
             Box(Modifier.padding(padding)) {
@@ -407,7 +413,7 @@ fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack:
             SwitchRow(
                 "Group by face", state.enabled,
                 { on -> if (on && !state.disclosureAccepted) disclosure = true else viewModel.setEnabled(on) },
-                description = "Processed on this device only",
+                description = "Photos only, processed on this device. Videos are never analysed.",
             )
             SwitchRow(
                 "Analyse only while charging", state.chargingOnly,
@@ -447,7 +453,7 @@ fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack:
     if (confirmRebuild) {
         ConfirmDialog(
             "Rebuild from scratch?",
-            "All names, merges, splits and removals are erased, then every photo and video is analysed again.",
+            "All names, merges, splits and removals are erased, then every photo is analysed again.",
             "Rebuild",
             onConfirm = { confirmRebuild = false; viewModel.rebuildIndex() },
             onDismiss = { confirmRebuild = false },

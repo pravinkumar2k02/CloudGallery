@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.backup.BackupMaintenance
+import app.ptgallery.backup.SizeLimitActions
 import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.error.Outcome
@@ -15,6 +16,7 @@ import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.common.telegram.displayedAuthState
 import app.ptgallery.data.db.AlbumEntity
 import app.ptgallery.data.db.PtgDatabase
+import app.ptgallery.data.db.RemoteTaskKind
 import app.ptgallery.data.security.KeyBacking
 import app.ptgallery.data.security.KeystoreCipher
 import app.ptgallery.data.security.VaultRepository
@@ -29,7 +31,9 @@ import app.ptgallery.lock.AuthRequest
 import app.ptgallery.lock.AuthResult
 import app.ptgallery.lock.BiometricAuthenticator
 import app.ptgallery.restore.RestoreEngine
+import app.ptgallery.sync.RemoteTaskControl
 import app.ptgallery.ui.common.ErrorText
+import app.ptgallery.ui.common.Formats
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -64,6 +68,10 @@ data class SettingsUiState(
     val mobileWarningFor: MobileChoice? = null,
     val backedUpObjects: Int = 0,
     val faceCount: Int = 0,
+    /** Files left out of backup by the size limit or an unknown size. */
+    val skippedCount: Int = 0,
+    /** Skipped files that fit again and wait for a re-evaluation. */
+    val fitsAgainCount: Int = 0,
 )
 
 enum class MobileChoice { WIFI_OR_MOBILE, MANUAL_ON_MOBILE }
@@ -79,6 +87,8 @@ class SettingsViewModel @Inject constructor(
     private val authenticator: BiometricAuthenticator,
     private val directories: AppDirectories,
     private val people: PeopleRepository,
+    private val sizeLimits: SizeLimitActions,
+    private val tasks: RemoteTaskControl,
     database: PtgDatabase,
     vaults: VaultRepository,
     credentials: CredentialStore,
@@ -96,9 +106,20 @@ class SettingsViewModel @Inject constructor(
 
     private val local = MutableStateFlow(Local())
 
+    private data class Counts(
+        val albums: List<AlbumEntity>,
+        val backups: Int,
+        val faces: Int,
+        val skipped: Int,
+        val fitsAgain: Int,
+    )
+
     private val data = combine(
         database.albums().observe(), database.backup().observeComplete(), database.faces().observeFaceCount(),
-    ) { albums, objects, faces -> Triple(albums, objects.size, faces) }
+        database.localMedia().observeSkipped(),
+    ) { albums, objects, faces, skipped ->
+        Counts(albums, objects.size, faces, skipped.count { it.status.isSkipped }, skipped.count { it.sizeSkipLifted })
+    }
 
     // Reading stored credentials decrypts them with a Keystore key, so it stays off the main thread.
     private val displayedAuth = combine(settings.settings, gateway.authState) { current, live ->
@@ -107,14 +128,51 @@ class SettingsViewModel @Inject constructor(
 
     val state: StateFlow<SettingsUiState> = combine(
         settings.settings, vaults.status, displayedAuth, data, local,
-    ) { current, vault, auth, (albums, objects, faces), ui ->
+    ) { current, vault, auth, counts, ui ->
         SettingsUiState(
-            loading = false, settings = current, vault = vault, auth = auth, isFake = gateway.isFake, albums = albums,
-            destinations = ui.destinations, storage = ui.storage, keyBacking = ui.keyBacking,
+            loading = false, settings = current, vault = vault, auth = auth, isFake = gateway.isFake,
+            albums = counts.albums, destinations = ui.destinations, storage = ui.storage, keyBacking = ui.keyBacking,
             lockAvailability = ui.availability, busy = ui.busy, message = ui.message,
-            mobileWarningFor = ui.mobileWarningFor, backedUpObjects = objects, faceCount = faces,
+            mobileWarningFor = ui.mobileWarningFor, backedUpObjects = counts.backups, faceCount = counts.faces,
+            skippedCount = counts.skipped, fitsAgainCount = counts.fitsAgain,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    fun setSizeLimit(bytes: Long) {
+        viewModelScope.launch {
+            val change = sizeLimits.setLimit(bytes)
+            say(
+                buildString {
+                    append("Size limit saved")
+                    if (change.newlySkipped > 0) {
+                        val skipped = Formats.counted(change.newlySkipped, "waiting file is", "waiting files are")
+                        append(". $skipped now skipped")
+                    }
+                    if (change.requeued > 0) {
+                        val fit = Formats.counted(change.requeued, "skipped file now fits and was", "skipped files now fit and were")
+                        append(". $fit queued")
+                    }
+                    if (change.awaitingReevaluation > 0) {
+                        val fit = Formats.counted(change.awaitingReevaluation, "skipped file now fits", "skipped files now fit")
+                        append(". $fit: re-evaluate to queue")
+                    }
+                },
+            )
+        }
+    }
+
+    fun reevaluateSkipped() {
+        viewModelScope.launch {
+            val result = sizeLimits.reevaluate()
+            say(
+                if (result.queued > 0) {
+                    "Queued ${Formats.counted(result.queued, "file that now fits", "files that now fit")} the limit"
+                } else {
+                    "No skipped files can be queued with the current limit"
+                },
+            )
+        }
+    }
 
     init {
         refreshEnvironment()
@@ -128,7 +186,7 @@ class SettingsViewModel @Inject constructor(
                 fun size(file: File) = file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 StorageUsage(
                     ciphertextBytes = size(directories.outgoing),
-                    restoreBytes = size(directories.restore),
+                    restoreBytes = size(directories.restore) + size(directories.previews) + size(directories.thumbnails),
                     databaseBytes = context.getDatabasePath(PtgDatabase.FILE_NAME).length(),
                     freeBytes = context.noBackupFilesDir.usableSpace,
                 ) to KeystoreCipher("ptg_wrap_v1").backing()
@@ -250,9 +308,13 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** A sync or recovery scan under way would otherwise keep reading from the account. */
+    private suspend fun cancelRemoteTasks() = RemoteTaskKind.entries.forEach { tasks.cancel(it) }
+
     fun logOut() {
         viewModelScope.launch {
             scheduler.cancelUploads()
+            cancelRemoteTasks()
             when (val result = gateway.logOut()) {
                 is Outcome.Success -> {
                     settings.update { it.copy(destinationChatId = 0, destinationTitle = "", telegramWasAuthorized = false) }
@@ -277,6 +339,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             local.update { it.copy(busy = true) }
             scheduler.cancelUploads()
+            cancelRemoteTasks()
             // Stop automatic backup so that deleted items aren't immediately uploaded again.
             settings.update { it.copy(queuePaused = true) }
             val text = when (val result = maintenance.deleteAllRemoteBackups()) {

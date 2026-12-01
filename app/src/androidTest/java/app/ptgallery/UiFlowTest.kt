@@ -1,6 +1,7 @@
 package app.ptgallery
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -16,7 +17,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import app.ptgallery.common.backup.BackupMode
@@ -33,7 +36,6 @@ import app.ptgallery.lock.AppLockManager
 import app.ptgallery.lock.AuthResult
 import app.ptgallery.testing.FakeAuthenticator
 import app.ptgallery.testing.FakeMediaSource
-import app.ptgallery.testing.FakeScheduler
 import app.ptgallery.testing.Harness
 import app.ptgallery.testing.InMemoryCredentials
 import app.ptgallery.testing.InMemorySettings
@@ -54,7 +56,10 @@ import app.ptgallery.ui.gallery.GalleryCallbacks
 import app.ptgallery.ui.gallery.GalleryUiState
 import app.ptgallery.ui.gallery.TimelineScreen
 import app.ptgallery.ui.onboarding.OnboardingScreen
-import app.ptgallery.ui.restore.RestoreCallbacks
+import app.ptgallery.sync.RemoteTaskStarter
+import app.ptgallery.ui.nav.restoreCallbacks
+import app.ptgallery.ui.restore.BackupItemSource
+import app.ptgallery.ui.restore.BrowserServices
 import app.ptgallery.ui.restore.RestoreScreen
 import app.ptgallery.ui.restore.RestoreViewModel
 import app.ptgallery.ui.settings.NetworkSettingsScreen
@@ -62,6 +67,7 @@ import app.ptgallery.ui.settings.SettingsViewModel
 import dagger.Lazy
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -79,8 +85,11 @@ class UiFlowTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val root = File(context.cacheDir, "ui-test-${UUID.randomUUID()}").apply { mkdirs() }
     private val harnesses = ArrayList<Harness>()
+    private val models = ArrayList<ViewModel>()
 
+    // Runs before the screen is torn down, so everything using the databases stops first.
     @After fun cleanUp() {
+        models.forEach { it.viewModelScope.cancel() }
         harnesses.forEach { it.close() }
         root.deleteRecursively()
     }
@@ -90,6 +99,8 @@ class UiFlowTest {
         createVault: Boolean = true,
         media: FakeMediaSource = FakeMediaSource(),
     ) = Harness(context, root, telegram, createVault, media).also { harnesses += it }
+
+    private fun <T : ViewModel> tracked(model: T) = model.also { models += it }
 
     private fun waitFor(text: String, timeoutMs: Long = 15_000) =
         compose.waitUntilAtLeastOneExists(hasText(text, substring = true), timeoutMs)
@@ -114,7 +125,7 @@ class UiFlowTest {
 
     @Test fun loginWalksThroughPhoneCodeAndTwoStepPassword() {
         val gateway = FakeTelegramGateway(File(root, "login"))
-        val viewModel = AuthViewModel(gateway, InMemoryCredentials())
+        val viewModel = tracked(AuthViewModel(gateway, InMemoryCredentials()))
         val noop = {}
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -162,7 +173,7 @@ class UiFlowTest {
 
     @Test fun floodWaitDisablesSubmittingAndAnExpiredSessionIsExplained() {
         val gateway = FakeTelegramGateway(File(root, "flood"))
-        val viewModel = AuthViewModel(gateway, InMemoryCredentials())
+        val viewModel = tracked(AuthViewModel(gateway, InMemoryCredentials()))
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             LoginScreen(
@@ -189,15 +200,16 @@ class UiFlowTest {
         app.network.state.value = MOBILE
         val key = app.media.add("a.jpg", content(8_000, 1))
         runBlocking { app.scanner.scan() }
-        val scheduler = FakeScheduler { app }
-        val viewModel = BackupViewModel(
-            app.database, app.repository, scheduler, app.supervisor, app.settings, app.network, app.telegram, app.vaults,
-            InMemoryCredentials(),
+        val viewModel = tracked(
+            BackupViewModel(
+                app.database, app.repository, app.scheduler, app.supervisor, app.settings, app.network, app.telegram,
+                app.vaults, InMemoryCredentials(), app.sizeLimits,
+            ),
         )
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             DashboardScreen(
-                state, DashboardNavigation({}, {}, {}, {}, {}, {}, {}, {}), viewModel::backupNow, viewModel::setPaused,
+                state, DashboardNavigation({}, {}, {}, {}, {}, {}, {}), viewModel::backupNow, viewModel::setPaused,
                 viewModel::retryFailed, viewModel::messageShown,
             )
         }
@@ -215,10 +227,12 @@ class UiFlowTest {
 
     @Test fun mobileDataNeedsAOneTimeWarning() {
         val app = harness()
-        val viewModel = SettingsViewModel(
-            context, app.settings, app.telegram, app.maintenance, app.restore, FakeScheduler { app }, FakeAuthenticator(),
-            AppDirectories(context), PeopleRepository(app.database, app.settings) { 1 }, app.database, app.vaults,
-            InMemoryCredentials(),
+        val viewModel = tracked(
+            SettingsViewModel(
+                context, app.settings, app.telegram, app.maintenance, app.restore, app.scheduler, FakeAuthenticator(),
+                AppDirectories(context), PeopleRepository(app.database, app.settings) { 1 }, app.sizeLimits,
+                app.taskControl, app.database, app.vaults, InMemoryCredentials(),
+            ),
         )
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
@@ -244,15 +258,17 @@ class UiFlowTest {
         val app = harness()
         val key = app.media.add("holiday.jpg", content(4_000, 2))
         runBlocking { app.scanAndQueue() }
-        val viewModel = BackupViewModel(
-            app.database, app.repository, FakeScheduler { app }, app.supervisor, app.settings, app.network, app.telegram,
-            app.vaults, InMemoryCredentials(),
+        val viewModel = tracked(
+            BackupViewModel(
+                app.database, app.repository, app.scheduler, app.supervisor, app.settings, app.network, app.telegram,
+                app.vaults, InMemoryCredentials(), app.sizeLimits,
+            ),
         )
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
             QueueScreen(
                 state, viewModel::setPaused, viewModel::pause, viewModel::resume, viewModel::remove,
-                viewModel::messageShown,
+                viewModel::messageShown, viewModel::reevaluateSkipped,
             ) {}
         }
         waitForTag("queue-$key")
@@ -281,21 +297,17 @@ class UiFlowTest {
         original.media.add("VID_restore.mp4", content(50_000, 4), MediaKind.VIDEO)
         runBlocking { original.backUpEverything() }
         val device = harness(original.telegram, createVault = false)
-        val scheduler = FakeScheduler { device }
-        val viewModel = RestoreViewModel(
-            SavedStateHandle(), device.database, device.catalogs, device.restore, device.maintenance, device.telegram,
-            device.settings, scheduler,
+        val viewModel = tracked(
+            RestoreViewModel(
+                SavedStateHandle(),
+                BrowserServices(device.restore, device.maintenance, device.scheduler, device.settings, device.previews),
+                BackupItemSource(device.database, device.thumbnails), device.database,
+                RemoteTaskStarter(device.taskControl, device.network, device.restore), device.sync, device.telegram,
+            ),
         )
         compose.setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
-            RestoreScreen(
-                state,
-                RestoreCallbacks(
-                    viewModel::loadBackup, viewModel::recoveryScan, viewModel::toggle, viewModel::select,
-                    viewModel::restoreSelected, viewModel::dismissMobileConfirmation, viewModel::export,
-                    viewModel::deleteFromBackup, viewModel::clearPreviews, {}, {}, viewModel::messageShown,
-                ),
-            ) {}
+            RestoreScreen(state, remember { restoreCallbacks(viewModel, {}, {}) }) {}
         }
         waitForTag("load-backup")
         compose.onNodeWithTag("load-backup").performClick()
@@ -332,9 +344,11 @@ class UiFlowTest {
         }
         val lock = AppLockManager(settings, clock::elapsed)
         val telegram = FakeTelegramGateway(File(root, "lock"))
-        val viewModel = RootViewModel(
-            context, settings, lock, authenticator, clock,
-            Lazy { error("not needed while locked") }, Lazy { telegram },
+        val viewModel = tracked(
+            RootViewModel(
+                context, settings, lock, authenticator, clock,
+                Lazy { error("not needed while locked") }, Lazy { telegram },
+            ),
         )
         runBlocking { lock.onStart() }
         authenticator.results.add(AuthResult.CANCELLED)
@@ -363,7 +377,7 @@ class UiFlowTest {
             requestAccess = { requested++ }, pick = { picked++ }, messageShown = {},
         )
         compose.setContent {
-            TimelineScreen(GalleryUiState(loading = false, access = MediaAccess.NONE), callbacks, {}, {}, {})
+            TimelineScreen(GalleryUiState(loading = false, access = MediaAccess.NONE), callbacks, {}, {})
         }
         compose.onNodeWithText("Photo access is off").assertIsDisplayed()
         compose.onNodeWithText("Allow access").performClick()

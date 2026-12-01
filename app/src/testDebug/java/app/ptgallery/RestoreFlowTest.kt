@@ -5,15 +5,18 @@ import androidx.test.core.app.ApplicationProvider
 import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.backup.NetworkSnapshot
 import app.ptgallery.common.error.AppError
-import app.ptgallery.common.error.AppException
 import app.ptgallery.common.error.Outcome
 import app.ptgallery.common.model.BackupStatus
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.crypto.RecoverySecret
+import app.ptgallery.data.db.RemoteTaskKind
+import app.ptgallery.data.db.RemoteTaskStatus
 import app.ptgallery.data.db.RestoreStatus
 import app.ptgallery.data.settings.DuplicatePolicy
 import app.ptgallery.restore.ExistingMedia
 import app.ptgallery.restore.ExportResult
+import app.ptgallery.sync.TaskResult
+import app.ptgallery.sync.summaryData
 import app.ptgallery.testing.FakeMediaSource
 import app.ptgallery.testing.Harness
 import app.ptgallery.testing.MOBILE
@@ -34,7 +37,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -80,39 +82,34 @@ class RestoreFlowTest {
         entity.kind.name to file
     }
 
-    private inline fun expectError(expected: AppError, block: () -> Unit) {
-        try {
-            block()
-            fail("Expected ${expected.code}")
-        } catch (e: AppException) {
-            assertEquals(expected, e.error)
-        }
-    }
-
     @Test fun `a new device restores a photo and a video with only the passphrase`() = runBlocking {
         val device = newDevice()
 
-        val summary = device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
-        assertEquals(2, summary.objects)
+        val task = device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
+        assertEquals(RemoteTaskStatus.COMPLETED, task.status)
+        assertEquals(2, task.summaryData().backups)
         val files = device.restoreAll()
 
         assertArrayEquals(photoBytes, files.getValue("PHOTO").readBytes())
         assertArrayEquals(videoBytes, files.getValue("VIDEO").readBytes())
-        assertTrue(files.values.all { it.absolutePath.startsWith(device.restoreDirectory.absolutePath) })
+        assertTrue(files.values.all { it.absolutePath.startsWith(device.previewDirectory.absolutePath) })
         assertEquals("nothing is exported without being asked", 0, device.exporter.items.size)
         assertEquals("ciphertext downloads are removed", 2, device.restoreFiles().size)
     }
 
     @Test fun `the recovery key works and wrong or missing secrets are rejected`() = runBlocking {
         val device = newDevice()
-        val chat = device.chatId()
-        expectError(AppError.VaultLocked) { device.catalogs.restoreLatest(chat, null) }
-        expectError(AppError.WrongRecoverySecret) {
-            device.catalogs.restoreLatest(chat, RecoverySecret.Passphrase("not the right passphrase at all"))
-        }
+        assertEquals(RemoteTaskStatus.NEEDS_SECRET, device.runSync(null).status)
+        val wrong = device.runSync(RecoverySecret.Passphrase("not the right passphrase at all"))
+        assertEquals(RemoteTaskStatus.WRONG_SECRET, wrong.status)
+        assertEquals(AppError.WrongRecoverySecret.code, wrong.errorCode)
         assertEquals(0, device.database.backup().completeObjects().size)
-        val summary = device.catalogs.restoreLatest(chat, RecoverySecret.Key(original.recoveryKey))
-        assertEquals(2, summary.objects)
+        // The same run continues from its checkpoint with the right key.
+        assertEquals(
+            TaskResult.Done(RemoteTaskStatus.COMPLETED),
+            device.resume(RemoteTaskKind.SYNC, RecoverySecret.Key(original.recoveryKey)),
+        )
+        assertEquals(2, device.database.backup().completeObjects().size)
         assertArrayEquals(photoBytes, device.restoreAll().getValue("PHOTO").readBytes())
     }
 
@@ -128,9 +125,10 @@ class RestoreFlowTest {
         assertArrayEquals(photoBytes, original.restoreAll().getValue("PHOTO").readBytes())
         // ...and not on another one, whatever is typed.
         val device = newDevice()
-        expectError(AppError.VaultLocked) {
-            device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
-        }
+        val task = device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
+        assertEquals(RemoteTaskStatus.NEEDS_SECRET, task.status)
+        assertEquals(AppError.VaultLocked.code, task.errorCode)
+        assertEquals(1, task.summaryData().deviceBound)
     }
 
     @Test fun `restored entries for identical local files are linked and not uploaded again`() = runBlocking {
@@ -142,14 +140,14 @@ class RestoreFlowTest {
         device.database.localMedia().setFingerprint(local, app.ptgallery.common.io.Hashing.sha256Hex(photoBytes), "x")
         assertEquals(BackupStatus.DISCOVERED, item.status)
 
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
 
         assertEquals(BackupStatus.BACKED_UP, device.status(local))
     }
 
     @Test fun `modified remote ciphertext is rejected and leaves no plaintext`() = runBlocking {
         val device = newDevice()
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
         val video = device.database.backup().completeObjects().first { it.kind == MediaKind.VIDEO }
         val lastPart = device.database.backup().parts(video.objectId).last()
         val remote = device.telegram.fileFor(lastPart.messageId)!!
@@ -165,8 +163,9 @@ class RestoreFlowTest {
     }
 
     @Test fun `content tampering is caught even without a stored ciphertext hash`() = runBlocking {
+        deleteIndexes()
         val device = newDevice()
-        device.catalogs.recoveryScan(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runRecovery(RecoverySecret.Passphrase(PASSPHRASE))
         val photo = device.database.backup().completeObjects().first { it.kind == MediaKind.PHOTO }
         val part = device.database.backup().parts(photo.objectId).last()
         assertEquals("", part.ciphertextSha256)
@@ -179,7 +178,7 @@ class RestoreFlowTest {
 
     @Test fun `a part deleted from telegram is reported as removed`() = runBlocking {
         val device = newDevice()
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
         val video = device.database.backup().completeObjects().first { it.kind == MediaKind.VIDEO }
         device.telegram.deleteOutsideApp(device.database.backup().parts(video.objectId)[1].messageId)
 
@@ -205,7 +204,7 @@ class RestoreFlowTest {
 
     @Test fun `restores honour wifi only unless mobile data is confirmed`() = runBlocking {
         val device = newDevice()
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
         val photo = device.database.backup().completeObjects().first { it.kind == MediaKind.PHOTO }
         device.network.state.value = MOBILE
         assertTrue(device.restore.mobileConfirmationNeeded())
@@ -216,7 +215,7 @@ class RestoreFlowTest {
 
     @Test fun `with wifi or mobile chosen a restore runs over mobile data without asking`() = runBlocking {
         val device = newDevice()
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
         device.settings.update { it.copy(backupMode = BackupMode.WIFI_OR_MOBILE) }
         device.network.state.value = MOBILE
 
@@ -227,7 +226,7 @@ class RestoreFlowTest {
 
     @Test fun `roaming and pause on mobile still apply to restores until allowed once`() = runBlocking {
         val device = newDevice()
-        device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
         val photo = device.database.backup().completeObjects().first { it.kind == MediaKind.PHOTO }
         device.settings.update { it.copy(backupMode = BackupMode.WIFI_OR_MOBILE) }
 
@@ -269,10 +268,15 @@ class RestoreFlowTest {
         }
         val device = newDevice()
 
-        val summary = device.catalogs.restoreLatest(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
+        val task = device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
 
-        assertEquals(1, summary.corruptedSkipped)
-        assertEquals(2, summary.objects)
+        assertEquals(1, task.summaryData().corruptedCatalogs)
+        assertEquals(2, task.summaryData().backups)
+    }
+
+    private suspend fun deleteIndexes() {
+        val chat = original.chatId()
+        original.catalogDocuments().forEach { original.telegram.delete(chat, listOf(it.messageId)) }
     }
 
     @Test fun `if every index is damaged or gone the recovery scan rebuilds the backup`() = runBlocking {
@@ -280,18 +284,21 @@ class RestoreFlowTest {
             original.telegram.fileFor(document.messageId)!!.writeBytes(content(400, 5))
         }
         val device = newDevice()
-        val chat = device.chatId()
-        expectError(AppError.CatalogCorrupted) { device.catalogs.restoreLatest(chat, RecoverySecret.Passphrase(PASSPHRASE)) }
-        original.catalogDocuments().forEach { original.telegram.delete(chat, listOf(it.messageId)) }
-        expectError(AppError.CatalogNotFound) { device.catalogs.restoreLatest(chat, RecoverySecret.Passphrase(PASSPHRASE)) }
-        expectError(AppError.WrongRecoverySecret) {
-            newDevice().catalogs.recoveryScan(chat, RecoverySecret.Passphrase("wrong words entirely here"))
-        }
+        val damaged = device.runSync(RecoverySecret.Passphrase(PASSPHRASE))
+        assertEquals(RemoteTaskStatus.FAILED, damaged.status)
+        assertEquals(AppError.CatalogCorrupted.code, damaged.errorCode)
+        deleteIndexes()
+        assertEquals(AppError.CatalogNotFound.code, device.runSync(RecoverySecret.Passphrase(PASSPHRASE)).errorCode)
+        assertEquals(
+            RemoteTaskStatus.WRONG_SECRET,
+            newDevice().runRecovery(RecoverySecret.Passphrase("wrong words entirely here")).status,
+        )
 
-        val summary = device.catalogs.recoveryScan(chat, RecoverySecret.Passphrase(PASSPHRASE))
+        val task = device.runRecovery(RecoverySecret.Passphrase(PASSPHRASE))
 
-        assertEquals(2, summary.recovered)
-        assertEquals(0, summary.incomplete)
+        assertEquals(RemoteTaskStatus.COMPLETED, task.status)
+        assertEquals(2, task.summaryData().discovered.size)
+        assertEquals(0, task.summaryData().incomplete)
         val files = device.restoreAll()
         assertArrayEquals(videoBytes, files.getValue("VIDEO").readBytes())
         val names = device.database.backup().completeObjects().map { it.metadataJson }
@@ -301,10 +308,11 @@ class RestoreFlowTest {
     @Test fun `the recovery scan reports objects with missing parts as incomplete`() = runBlocking {
         val video = original.database.backup().completeObjects().first { it.kind == MediaKind.VIDEO }
         original.telegram.deleteOutsideApp(original.database.backup().parts(video.objectId)[0].messageId)
+        deleteIndexes()
         val device = newDevice()
-        val summary = device.catalogs.recoveryScan(device.chatId(), RecoverySecret.Passphrase(PASSPHRASE))
-        assertEquals(1, summary.recovered)
-        assertEquals(1, summary.incomplete)
+        val task = device.runRecovery(RecoverySecret.Passphrase(PASSPHRASE))
+        assertEquals(1, task.summaryData().discovered.size)
+        assertEquals(1, task.summaryData().incomplete)
     }
 
     @Test fun `export follows the duplicate policy and never replaces other apps files`() = runBlocking {

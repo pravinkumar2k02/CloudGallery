@@ -3,6 +3,7 @@ package app.ptgallery.ui.people
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.backup.work.BackupScheduler
+import app.ptgallery.common.faces.FaceSourcePolicy
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.settings.SettingsStore
@@ -44,15 +45,18 @@ class PeopleViewModel @Inject constructor(
 
     private val message = MutableStateFlow<String?>(null)
 
+    private data class Progress(val indexed: Int, val total: Int, val faces: Int)
+
     private val progress = combine(
-        database.localMedia().observeFaceIndexedCount(indexer.modelId),
-        database.localMedia().observeAvailable(),
+        database.localMedia().observeFaceIndexedCount(indexer.modelId, FaceIndexer.STILL_TYPES),
+        database.localMedia().observeFaceEligibleCount(FaceIndexer.STILL_TYPES),
         database.faces().observeFaceCount(),
-    ) { indexed, items, faces -> Triple(indexed, items, faces) }
+    ) { indexed, total, faces -> Progress(indexed, total, faces) }
 
     val state: StateFlow<PeopleUiState> = combine(
-        settings.settings, repository.observePeople(), progress, message,
-    ) { current, people, (indexed, items, faces), text ->
+        settings.settings, repository.observePeople(), database.localMedia().observeAll(), progress, message,
+    ) { current, people, items, counts, text ->
+        val media = items.associateBy { it.mediaKey }
         PeopleUiState(
             loading = false,
             disclosureAccepted = current.faceDisclosureAccepted,
@@ -60,14 +64,24 @@ class PeopleViewModel @Inject constructor(
             chargingOnly = current.faceIndexChargingOnly,
             idleOnly = current.faceIndexIdleOnly,
             includeInCatalog = current.includePeopleInCatalog,
-            people = people,
-            media = items.associateBy { it.mediaKey },
-            indexed = indexed,
-            total = items.size,
-            faceCount = faces,
+            people = photoGroups(people, media),
+            media = media,
+            indexed = counts.indexed,
+            total = counts.total,
+            faceCount = counts.faces,
             message = text,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleUiState())
+
+    /** Groups show still photos only, whatever the database held before it was cleaned up. */
+    private fun photoGroups(people: List<PersonSummary>, media: Map<String, LocalMediaEntity>): List<PersonSummary> =
+        people.mapNotNull { person ->
+            val faces = person.faces.filter { view ->
+                val item = media[view.face.mediaKey]
+                item == null || FaceSourcePolicy.isEligible(item.kind, item.mimeType)
+            }
+            if (faces.isEmpty()) null else person.copy(faces = faces)
+        }
 
     fun messageShown() {
         message.value = null

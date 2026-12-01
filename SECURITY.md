@@ -118,10 +118,17 @@ iterations u32, parallelism u32, salt.
 `nonce[12]`, `length u32` (at most 1 MiB), ciphertext with tag. AAD = SHA-256 of preamble,
 length and header. For media it is JSON describing the object: object id, version, previous
 version, kind, size, plaintext SHA-256, chunk and part sizes, part count, and the original
-file name, MIME type, folder, album, timestamps, dimensions, duration, favourite flag, and
-whether location may have been redacted by Android. Names, folders, dates and albums appear
-**only** here and in the encrypted catalog. EXIF, including GPS, stays inside the encrypted
-content.
+file name, MIME type, folder, album and album id, timestamps, dimensions, duration,
+favourite flag, and whether location may have been redacted by Android. Names, folders, dates
+and albums appear **only** here and in the encrypted catalog. EXIF, including GPS, stays
+inside the encrypted content.
+
+Since 1.1.0 the first part's metadata also carries a JPEG thumbnail: at most 320 px and
+30 KB, Base64, padded with zeros so that its length, together with the written dimensions,
+is the same for every picture. It's encrypted and authenticated exactly like the rest of the
+metadata, so a preview can be shown after downloading only the first bytes of that part.
+Nothing extra is uploaded, and message captions are unchanged. A thumbnail that fails to
+decode as a small JPEG is ignored. 1.0.0 parts have no thumbnail.
 
 ### Chunk records (repeated `partChunkCount` times)
 
@@ -172,10 +179,14 @@ support, and treat re-encryption as an explicit user action. The catalog JSON ha
 A container of type 2 whose plaintext is gzip-compressed JSON: vault id, a strictly
 increasing sequence number, creation time, SHA-256 of the previous catalog, every complete
 object with its remote message references and per-part ciphertext SHA-256, deletion
-tombstones, and optionally person names with the object ids they appear in. Face images and
-embeddings are never included. The reader checks the vault id, the object count, unique ids
-and that every object has exactly parts 0..n-1. The three newest generations are kept.
-Decompression is size-bounded.
+tombstones, albums (a stable random id, name, folder and member object ids), and optionally
+person names with the object ids of photos they appear in. Face images and embeddings are
+never included, and thumbnails aren't stored in the catalog. The reader checks the vault id,
+the object count, unique ids and that every object has exactly parts 0..n-1. The three
+newest generations are kept. Decompression is size-bounded. Albums and album ids are optional
+fields, so the schema number is unchanged and 1.0.0 can still read newer catalogs. For
+backups made before albums had ids, an id is derived from the folder and album name, so
+repeated imports agree.
 
 ## Android key storage
 
@@ -223,12 +234,31 @@ treated as mobile data.
 
 ## Plaintext on disk
 
-Plaintext exists only: in originals the user already has; in restore previews under
-`noBackupFilesDir/restore` (removed by "Clear decrypted previews"); in a temporary
-location-stripped copy during export (deleted immediately afterwards); and in files the user
-explicitly exports. Flash storage and copy-on-write filesystems make guaranteed secure
-deletion impossible; Android's file-based encryption protects deleted blocks at rest.
-Thumbnails are cached in memory only (the image loader's disk cache is disabled).
+Plaintext exists only:
+
+* in originals the user already has;
+* in decrypted copies of backups the user opened or downloaded, kept in the app's private
+  **cache** directory. They expire after 24 hours and "Clear decrypted previews" removes them;
+* in temporary decrypted copies made to create a thumbnail for a 1.0.0 backup, deleted as soon
+  as the thumbnail is made;
+* in thumbnails of backed-up items, decrypted from the backup into a private cache directory
+  (at most 200 MB, and removed when their backup is deleted);
+* in a temporary location-stripped copy during export, deleted immediately afterwards;
+* in files the user explicitly exports with "Restore to device".
+
+Cache files are in app-private storage, which other apps can't read, and Android may delete
+them when space runs low. Leftovers from a killed process are removed at the next start.
+Flash storage and copy-on-write filesystems make guaranteed secure deletion impossible;
+Android's file-based encryption protects deleted blocks at rest. Thumbnails of files on the
+device are cached in memory only (the image loader's disk cache is disabled).
+
+## Long-running Telegram work
+
+"Load from Telegram" and the recovery scan are checkpointed in the encrypted database: the
+phase, page cursor and counts, never names or secrets. A passphrase or recovery key typed for
+a run is held in memory only; after the process restarts, it's asked for again. Cancelling
+stops the network request in progress and deletes partial downloads. It never deletes a backup
+record, and items that weren't checked keep their previous state.
 
 ## Logging
 

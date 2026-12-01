@@ -16,6 +16,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import app.ptgallery.common.backup.BackupMode
+import app.ptgallery.data.db.RemoteTaskKind
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,17 @@ interface BackupScheduler {
     fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean)
     fun cancelFaceIndex()
     fun cancelUploads()
+
+    /** Runs a saved sync or recovery scan as foreground work, so it continues with the screen off. */
+    suspend fun remoteTask(kind: RemoteTaskKind, runId: String, allowOnce: Boolean, delayMs: Long = 0)
+    fun cancelRemoteTask(kind: RemoteTaskKind)
+
+    /** Loads queued thumbnails. */
+    suspend fun previews()
+
+    /** Downloads and decrypts one item to view it, continuing even with the screen off. */
+    suspend fun openForViewing(objectId: String, allowOnce: Boolean)
+    fun cancelOpen(objectId: String)
 }
 
 object WorkConstraints {
@@ -56,6 +68,20 @@ object WorkConstraints {
             .setRequiresStorageNotLow(true)
             .build()
     }
+
+    /** Reads follow the network settings, unless the user allowed this connection once. */
+    fun forDownload(settings: AppSettings, allowOnce: Boolean): Constraints {
+        val network = when {
+            allowOnce -> NetworkType.CONNECTED
+            settings.backupMode == BackupMode.WIFI_OR_MOBILE ->
+                if (settings.allowRoaming) NetworkType.CONNECTED else NetworkType.NOT_ROAMING
+
+            settings.backupMode == BackupMode.MANUAL_ONLY && settings.manualMayUseMobile -> NetworkType.CONNECTED
+            settings.allowMeteredWifi -> NetworkType.CONNECTED
+            else -> NetworkType.UNMETERED
+        }
+        return Constraints.Builder().setRequiredNetworkType(network).build()
+    }
 }
 
 class WorkManagerBackupScheduler(
@@ -68,6 +94,7 @@ class WorkManagerBackupScheduler(
         constraints: Constraints = Constraints.NONE,
         delayMs: Long = 0,
         input: Data = Data.EMPTY,
+        tag: String? = null,
     ): OneTimeWorkRequest = OneTimeWorkRequestBuilder<W>()
         .setConstraints(constraints)
         .setInputData(input)
@@ -76,6 +103,7 @@ class WorkManagerBackupScheduler(
             if (!constraints.requiresDeviceIdle()) {
                 setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             }
+            if (tag != null) addTag(tag)
         }
         .build()
 
@@ -155,6 +183,46 @@ class WorkManagerBackupScheduler(
         )
     }
 
+    override suspend fun remoteTask(kind: RemoteTaskKind, runId: String, allowOnce: Boolean, delayMs: Long) {
+        val name = taskName(kind)
+        val running = workManager.getWorkInfosForUniqueWorkFlow(name).first()
+            .any { it.state == WorkInfo.State.RUNNING && runId in it.tags }
+        val policy = when {
+            !running -> ExistingWorkPolicy.REPLACE
+            // Asked from inside the run itself, to continue after a wait Telegram requested.
+            delayMs > 0 -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            else -> return
+        }
+        val constraints = WorkConstraints.forDownload(settings.current(), allowOnce)
+        val input = workDataOf(KEY_RUN_ID to runId)
+        val work = when (kind) {
+            RemoteTaskKind.SYNC -> request<SyncWorker>(constraints, delayMs, input, runId)
+            RemoteTaskKind.RECOVERY -> request<RecoveryWorker>(constraints, delayMs, input, runId)
+        }
+        workManager.enqueueUniqueWork(name, policy, work)
+    }
+
+    override fun cancelRemoteTask(kind: RemoteTaskKind) {
+        workManager.cancelUniqueWork(taskName(kind))
+    }
+
+    override suspend fun previews() {
+        val policy = policyFor(PREVIEWS) ?: return
+        val constraints = WorkConstraints.forDownload(settings.current(), allowOnce = false)
+        workManager.enqueueUniqueWork(PREVIEWS, policy, request<PreviewWorker>(constraints))
+    }
+
+    override suspend fun openForViewing(objectId: String, allowOnce: Boolean) {
+        val constraints = WorkConstraints.forDownload(settings.current(), allowOnce)
+        val input = workDataOf(KEY_OBJECT_ID to objectId, KEY_ALLOW_MOBILE to allowOnce)
+        // REPLACE: a new request may carry a permission the waiting one didn't have.
+        workManager.enqueueUniqueWork(openName(objectId), ExistingWorkPolicy.REPLACE, request<OpenWorker>(constraints, input = input))
+    }
+
+    override fun cancelOpen(objectId: String) {
+        workManager.cancelUniqueWork(openName(objectId))
+    }
+
     override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean) {
         val constraints = Constraints.Builder()
             .setRequiresCharging(chargingOnly)
@@ -181,9 +249,18 @@ class WorkManagerBackupScheduler(
         const val CONTENT_TRIGGER = "ptg-media-trigger"
         const val RESTORE = "ptg-restore"
         const val FACES = "ptg-faces"
+        const val SYNC = "ptg-sync"
+        const val RECOVERY = "ptg-recovery"
+        const val PREVIEWS = "ptg-preview"
+
+        fun taskName(kind: RemoteTaskKind) = if (kind == RemoteTaskKind.SYNC) SYNC else RECOVERY
+
+        fun openName(objectId: String) = "ptg-open-$objectId"
 
         const val KEY_USER_INITIATED = "userInitiated"
         const val KEY_ALLOW_MOBILE = "allowMobile"
         const val KEY_CONTENT_TRIGGER = "contentTrigger"
+        const val KEY_RUN_ID = "runId"
+        const val KEY_OBJECT_ID = "objectId"
     }
 }

@@ -21,6 +21,7 @@ import app.ptgallery.data.media.MediaSource
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.faces.PeopleRepository
 import app.ptgallery.ui.common.ErrorText
+import app.ptgallery.ui.common.Formats
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -172,7 +173,7 @@ class GalleryViewModel @Inject constructor(
             if (settings.current().cloudBackupEnabled) {
                 backup(keys)
             } else {
-                say("Added ${keys.size} items. Set up encrypted backup to upload them.")
+                say("Added ${Formats.counted(keys.size, "item")}. Set up encrypted backup to upload them.")
             }
         }
     }
@@ -189,9 +190,18 @@ class GalleryViewModel @Inject constructor(
     }
 
     private suspend fun backup(keys: List<String>) {
-        val queued = repository.enqueue(keys, userInitiated = true)
-        if (queued > 0) scheduler.backupNow()
-        say(if (queued > 0) "Queued $queued for encrypted backup" else "Nothing new to back up (excluded items are skipped)")
+        val result = repository.enqueueDetailed(keys, userInitiated = true)
+        if (result.queued > 0) scheduler.backupNow()
+        say(
+            when {
+                result.skipped > 0 && result.queued > 0 ->
+                    "Queued ${result.queued} for encrypted backup. ${result.skipped} skipped: over the size limit"
+
+                result.skipped > 0 -> "${result.skipped} skipped: over the backup size limit"
+                result.queued > 0 -> "Queued ${result.queued} for encrypted backup"
+                else -> "Nothing new to back up (excluded items are skipped)"
+            },
+        )
     }
 
     fun setExcluded(keys: List<String>, excluded: Boolean) {
@@ -231,7 +241,7 @@ class GalleryViewModel @Inject constructor(
                 is Outcome.Success -> {
                     scheduler.upload(userInitiated = true)
                     clearSelection()
-                    say("Deleted ${result.value} backup versions. Device originals are unchanged.")
+                    say("Deleted ${Formats.counted(result.value, "backup version")}. Device originals are unchanged.")
                 }
 
                 is Outcome.Failure -> say(ErrorText.message(result.error))

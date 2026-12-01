@@ -160,7 +160,7 @@ fun AboutScreen(onBack: () -> Unit) {
     }
     ScreenScaffold("About", onBack) { padding ->
         FormColumn(padding) {
-            Text("Private Telegram Gallery ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
+            Text("Cloud Gallery ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge)
             Text(
                 "An independent app, not made or endorsed by Telegram or Google. It encrypts photos and videos on this " +
                     "device and stores only the encrypted files in your own Telegram account.",

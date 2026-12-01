@@ -51,11 +51,18 @@ class FakeTelegramGateway(
         /** When set, uploads pause halfway until it completes. */
         @Volatile var holdUploads: CompletableDeferred<Unit>? = null
         val unsafeChats = HashSet<Long>()
+
+        /** Runs before each read request ("list", "get", "download", "prefix"); may suspend. */
+        @Volatile var beforeRequest: (suspend (String) -> Unit)? = null
     }
 
     val faults = Faults()
     val networkHistory = CopyOnWriteArrayList<GatewayNetwork>()
     val captions = CopyOnWriteArrayList<String>()
+
+    /** Names of the files downloaded whole, and of those whose first bytes were fetched. */
+    val downloads = CopyOnWriteArrayList<String>()
+    val prefixDownloads = CopyOnWriteArrayList<String>()
 
     @Volatile var completedUploads = 0
         private set
@@ -144,10 +151,19 @@ class FakeTelegramGateway(
 
     private fun authorized() = state.value is TelegramAuthState.Authorized
 
+    /**
+     * Like TDLib, requests can't succeed while the client is told to use no network. Until the
+     * app sets one, it's unrestricted.
+     */
+    private fun offline() = networkHistory.lastOrNull() == GatewayNetwork.NONE
+
     private fun saved() = BackupDestination(USER_ID, "Saved Messages (FAKE)", DestinationType.SAVED_MESSAGES)
 
-    override suspend fun savedMessages(): Outcome<BackupDestination> =
-        if (authorized()) Outcome.Success(saved()) else Outcome.Failure(AppError.TelegramAuthExpired)
+    override suspend fun savedMessages(): Outcome<BackupDestination> = when {
+        !authorized() -> Outcome.Failure(AppError.TelegramAuthExpired)
+        offline() -> Outcome.Failure(AppError.NoInternet)
+        else -> Outcome.Success(saved())
+    }
 
     override suspend fun eligibleDestinations(): Outcome<List<BackupDestination>> = if (authorized()) {
         Outcome.Success(listOf(saved(), BackupDestination(-1001L, "My private channel (FAKE)", DestinationType.PRIVATE_CHANNEL)))
@@ -237,32 +253,41 @@ class FakeTelegramGateway(
 
     override suspend fun listDocuments(chatId: Long, cursor: Long): Outcome<DocumentPage> {
         if (!authorized()) return Outcome.Failure(AppError.TelegramAuthExpired)
+        faults.beforeRequest?.invoke("list")
+        if (offline()) return Outcome.Failure(AppError.NoInternet)
         val remaining = allDocuments().filter { it.chatId == chatId && (cursor == 0L || it.messageId < cursor) }
         val page = remaining.take(PAGE_SIZE)
         return Outcome.Success(DocumentPage(page, if (remaining.size > PAGE_SIZE) page.last().messageId else 0))
     }
 
-    override suspend fun getDocument(chatId: Long, messageId: Long): Outcome<RemoteDocument?> =
-        if (!authorized()) {
-            Outcome.Failure(AppError.TelegramAuthExpired)
-        } else {
-            Outcome.Success(allDocuments().firstOrNull { it.chatId == chatId && it.messageId == messageId })
-        }
+    override suspend fun getDocument(chatId: Long, messageId: Long): Outcome<RemoteDocument?> {
+        if (!authorized()) return Outcome.Failure(AppError.TelegramAuthExpired)
+        faults.beforeRequest?.invoke("get")
+        if (offline()) return Outcome.Failure(AppError.NoInternet)
+        return Outcome.Success(allDocuments().firstOrNull { it.chatId == chatId && it.messageId == messageId })
+    }
 
     override suspend fun download(document: RemoteDocument, target: File, onProgress: (Long) -> Unit): Outcome<Unit> {
+        faults.beforeRequest?.invoke("download")
+        if (offline()) return Outcome.Failure(AppError.NoInternet)
         val source = fileFor(document.messageId) ?: return Outcome.Failure(AppError.RemoteMessageDeleted)
         delay(faults.chunkDelayMs)
         source.copyTo(target, overwrite = true)
+        downloads += document.fileName
         onProgress(target.length())
         return ok()
     }
 
     override suspend fun downloadPrefix(document: RemoteDocument, length: Int): Outcome<ByteArray> {
+        faults.beforeRequest?.invoke("prefix")
+        if (offline()) return Outcome.Failure(AppError.NoInternet)
         val source = fileFor(document.messageId) ?: return Outcome.Failure(AppError.RemoteMessageDeleted)
+        prefixDownloads += document.fileName
         return Outcome.Success(source.readBytes().let { it.copyOf(minOf(length, it.size)) })
     }
 
     override suspend fun delete(chatId: Long, messageIds: List<Long>): Outcome<Unit> {
+        if (offline()) return Outcome.Failure(AppError.NoInternet)
         messageIds.forEach { fileFor(it)?.delete() }
         return ok()
     }

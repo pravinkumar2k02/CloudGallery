@@ -11,8 +11,11 @@ import app.ptgallery.common.faces.Embeddings
 import app.ptgallery.common.faces.FaceLandmarks
 import app.ptgallery.common.faces.FaceQualityPolicy
 import app.ptgallery.common.faces.Point
-import app.ptgallery.common.faces.VideoSampling
 import app.ptgallery.common.model.MediaKind
+import app.ptgallery.data.db.FaceEmbeddingEntity
+import app.ptgallery.data.db.FaceRejectionEntity
+import app.ptgallery.data.db.MediaFaceCrossRef
+import app.ptgallery.data.db.PersonClusterEntity
 import app.ptgallery.faces.DetectedFace
 import app.ptgallery.faces.FaceDetectorEngine
 import app.ptgallery.faces.FaceEmbedder
@@ -32,6 +35,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -60,15 +64,14 @@ class FacePipelineTest {
     private val appearances = HashMap<String, List<Int>>()
     private var currentUri = ""
 
+    /** Every URI that reached the decoder. */
+    private val decoded = ArrayList<String>()
+
     private val frames = object : FrameDecoder {
         override fun photo(uri: String): Bitmap {
             currentUri = uri
+            decoded += uri
             return picture()
-        }
-
-        override suspend fun videoFrames(uri: String, timesMs: List<Long>, onFrame: suspend (Long, Bitmap) -> Unit) {
-            currentUri = uri
-            timesMs.forEach { onFrame(it, picture()) }
         }
     }
 
@@ -121,7 +124,7 @@ class FacePipelineTest {
         // Photos: identities 0 and 1 appear three times each; identity 2 only once.
         listOf(listOf(0), listOf(0, 1), listOf(1), listOf(0), listOf(1), listOf(2)).forEachIndexed { i, who ->
             val key = app.media.add("p$i.jpg", content(100 + i, i))
-            appearances["content://media/external/${i + 1}"] = who
+            appearances[app.media.uri(key)] = who
             keys += key
         }
         app.scanner.scan()
@@ -201,20 +204,75 @@ class FacePipelineTest {
         assertEquals(0, app.database.faces().embeddings("fake-model").size)
     }
 
-    @Test fun `a video links each face once instead of once per sampled frame`() = runBlocking {
-        val video = app.media.add("clip.mp4", content(900, 50), MediaKind.VIDEO)
-        appearances["content://media/external/7"] = listOf(3)
+    @Test fun `every still image format is analysed and no video ever is`() = runBlocking {
+        val stills = listOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/heif")
+            .mapIndexed { i, type -> app.media.add("still$i", content(300 + i, 60 + i), mimeType = type) }
+        val videos = listOf(
+            "video/mp4", "video/x-matroska", "video/avi", "video/x-msvideo", "video/quicktime", "video/webm", "video/3gpp",
+        ).mapIndexed { i, type ->
+            app.media.add("video$i", content(400 + i, 80 + i), MediaKind.VIDEO, bucket = "Screen recordings", mimeType = type)
+        }
+        (stills + videos).forEach { appearances[app.media.uri(it)] = listOf(0) }
         app.scanner.scan()
+
         indexer.indexPending()
-        val refs = app.database.faces().refs().filter { it.mediaKey == video }
-        assertEquals(1, refs.size)
+
+        stills.forEach { assertTrue("$it was not analysed", app.media.uri(it) in decoded) }
+        videos.forEach { assertFalse("$it reached the decoder", app.media.uri(it) in decoded) }
+        val faces = app.database.faces().refs().map { it.mediaKey }.toSet()
+        assertTrue(faces.containsAll(stills))
+        assertTrue(faces.none { it in videos })
     }
 
-    @Test fun `frame sampling is bounded`() {
-        assertEquals(listOf(0L), VideoSampling.frameTimesMs(0))
-        assertEquals(VideoSampling.MAX_FRAMES, VideoSampling.frameTimesMs(3_600_000).size)
-        val short = VideoSampling.frameTimesMs(5_000)
-        assertTrue(short.size in 1..2 && short.all { it < 5_000 })
+    @Test fun `a video address is never decoded even if it is listed as a photo`() = runBlocking {
+        val odd = app.media.add("odd.jpg", content(500, 90))
+        val entry = app.media.entries.getValue(odd)
+        entry.media = entry.media.copy(uri = "content://media/external/video/media/4242")
+        appearances[app.media.uri(odd)] = listOf(0)
+        app.scanner.scan()
+
+        indexer.indexPending()
+
+        assertFalse(app.media.uri(odd) in decoded)
+        assertTrue(app.database.faces().refs().none { it.mediaKey == odd })
+    }
+
+    @Test fun `faces taken from videos by older versions are removed and photo groups stay`() = runBlocking {
+        indexer.indexPending()
+        val (a, b) = groups()
+        people.rename(a.personId, "Ana")
+        val video = app.media.add("clip.mp4", content(900, 50), MediaKind.VIDEO)
+        app.scanner.scan()
+        val faces = app.database.faces()
+        suspend fun videoFace(personId: Long, time: Long): Long {
+            val id = faces.insertEmbedding(
+                FaceEmbeddingEntity(
+                    mediaKey = video, frameTimeMs = time, left = 0f, top = 0f, right = 1f, bottom = 1f, quality = 1f,
+                    embedding = FloatArray(8) { 0.35f }.toBlob(), modelId = "fake-model",
+                ),
+            )
+            faces.upsertRef(MediaFaceCrossRef(id, video, personId))
+            return id
+        }
+        val inA = videoFace(a.personId, 0)
+        videoFace(b.personId, 1_000)
+        val videoOnly = faces.insertPerson(PersonClusterEntity(createdAtMs = 1))
+        videoFace(videoOnly, 2_000)
+        videoFace(videoOnly, 3_000)
+        faces.insertRejections(listOf(FaceRejectionEntity(inA, b.personId)))
+
+        assertEquals(4, indexer.removeNonStillFaces())
+
+        assertTrue(faces.refs().none { it.mediaKey == video })
+        assertTrue(faces.embeddings("fake-model").none { it.mediaKey == video })
+        assertTrue(faces.rejections().isEmpty())
+        val after = groups()
+        assertEquals("the video-only group is gone and the photo groups remain", 2, after.size)
+        assertTrue(after.all { it.mediaKeys.size == 3 && video !in it.mediaKeys })
+        assertEquals("Ana", after.first { it.personId == a.personId }.name)
+        assertTrue(faces.reclusterPending().isEmpty())
+        assertEquals("running it again changes nothing", 0, indexer.removeNonStillFaces())
+        assertEquals(after.map { it.mediaKeys }.toSet(), groups().map { it.mediaKeys }.toSet())
     }
 
     @Test fun `embeddings round trip through storage bytes`() {

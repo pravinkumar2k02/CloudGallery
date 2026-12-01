@@ -5,10 +5,12 @@ import app.ptgallery.common.error.AppException
 import app.ptgallery.common.error.Outcome
 import app.ptgallery.common.io.Hashing
 import app.ptgallery.common.io.toHex
+import app.ptgallery.common.model.MediaKind
 import app.ptgallery.common.telegram.RemoteNaming
 import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.common.telegram.UploadRequest
 import app.ptgallery.crypto.Catalog
+import app.ptgallery.crypto.CatalogAlbum
 import app.ptgallery.crypto.CatalogCodec
 import app.ptgallery.crypto.CatalogPerson
 import app.ptgallery.crypto.RandomSource
@@ -69,15 +71,14 @@ class CatalogSync(
         // Another device sharing this vault may have published since we last did; merge, don't clobber.
         val newest = remote.findCandidates(chatId, vaultId, RECENT_PAGES).maxByOrNull { it.sequence }
         if (newest != null && newest.sequence > baseSequence) {
-            val file = remote.download(newest)
-            try {
-                remote.import(CatalogCodec.open(file, vault.key).catalog, chatId)
-                previousSha = Hashing.sha256Hex(file)
-            } catch (e: AppException) {
-                // A damaged remote catalog is superseded by the one about to be written.
-                if (e.error != AppError.CatalogCorrupted) throw e
-            } finally {
-                file.delete()
+            remote.withDownload(newest) { file ->
+                try {
+                    remote.import(CatalogCodec.open(file, vault.key).catalog, chatId)
+                    previousSha = Hashing.sha256Hex(file)
+                } catch (e: AppException) {
+                    // A damaged remote catalog is superseded by the one about to be written.
+                    if (e.error != AppError.CatalogCorrupted) throw e
+                }
             }
             baseSequence = newest.sequence
         }
@@ -129,7 +130,9 @@ class CatalogSync(
     suspend fun build(vaultId: String, sequence: Long, previousSha: String?): Catalog {
         val backup = database.backup()
         val mediaByKey = database.localMedia().snapshot().associateBy { it.mediaKey }
-        val objects = backup.completeObjects().filter { it.vaultId == vaultId }.mapNotNull { entity ->
+        // A backup Telegram has lost or damaged is left out; its record stays on this device.
+        val listed = backup.completeObjects().filter { it.vaultId == vaultId && it.remoteAvailability.isUsable }
+        val objects = listed.mapNotNull { entity ->
             val parts = backup.parts(entity.objectId).filter { it.state == PartState.CONFIRMED }
             if (parts.size != entity.partCount) return@mapNotNull null
             val stored = entity.metadata()
@@ -145,6 +148,7 @@ class CatalogSync(
             }
             entity.toCatalogObject(parts, metadata)
         }
+        val photos = objects.filter { it.kind == MediaKind.PHOTO }.mapTo(HashSet()) { it.objectId }
         return Catalog(
             vaultId = vaultId,
             sequence = sequence,
@@ -153,11 +157,26 @@ class CatalogSync(
             objects = objects,
             tombstones = database.tombstones().all().map { Tombstone(it.objectId, it.deletedAtMs) },
             people = if (settings.current().includePeopleInCatalog) {
-                people(mediaByKey.values.associate { it.mediaKey to it.backupObjectId }, objects.map { it.objectId }.toSet())
+                people(mediaByKey.values.associate { it.mediaKey to it.backupObjectId }, photos)
             } else {
                 emptyList()
             },
+            albums = albums(objects.mapTo(HashSet()) { it.objectId }),
         )
+    }
+
+    private suspend fun albums(included: Set<String>): List<CatalogAlbum> {
+        val members = database.backupAlbums().memberships().groupBy({ it.backupAlbumId }, { it.backupObjectId })
+        return database.backupAlbums().all().mapNotNull { album ->
+            val ids = members[album.backupAlbumId].orEmpty().filter { it in included }.sorted()
+            if (ids.isEmpty()) {
+                null
+            } else {
+                CatalogAlbum(
+                    album.backupAlbumId, album.displayName, album.relativePath, album.createdAtMs, album.updatedAtMs, ids,
+                )
+            }
+        }.sortedBy { it.id }
     }
 
     /** Names and membership only; face images and embeddings never leave the device. */

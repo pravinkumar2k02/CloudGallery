@@ -26,11 +26,13 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -123,6 +125,8 @@ private data class Badge(val icon: ImageVector, val label: String)
 
 private fun badgeFor(item: LocalMediaEntity): Badge? = when {
     item.excluded -> Badge(Icons.Default.Block, "Excluded from backup")
+    item.status == BackupStatus.SKIPPED_SIZE_LIMIT -> Badge(Icons.Default.DoNotDisturbOn, ErrorText.status(item.status))
+    item.status == BackupStatus.SIZE_UNKNOWN -> Badge(Icons.Default.Warning, ErrorText.status(item.status))
     item.status.hasRemoteCopy -> Badge(Icons.Default.CloudDone, ErrorText.status(item.status))
     item.status.isActive -> Badge(Icons.Default.CloudUpload, ErrorText.status(item.status))
     item.status.isFailed -> Badge(Icons.Default.ErrorOutline, ErrorText.status(item.status))

@@ -8,6 +8,7 @@ import app.ptgallery.common.backup.ConditionSettings
 import app.ptgallery.common.backup.NetworkPolicySettings
 import app.ptgallery.common.security.LockTimeout
 import app.ptgallery.common.backup.BackupMode
+import app.ptgallery.common.backup.BackupSizeLimit
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -44,6 +45,12 @@ data class AppSettings(
     val mobileItemLimitMb: Int = 0,
     val mobileDailyLimitMb: Int = 0,
     val mobileWarningAcknowledged: Boolean = false,
+
+    /**
+     * Only files this size or smaller are backed up, in bytes (binary units). Zero, the
+     * default, means no limit. Applies to photos and videos, whatever the network.
+     */
+    val maxBackupFileBytes: Long = BackupSizeLimit.NO_LIMIT,
 
     val chargingOnly: Boolean = false,
     val minimumBatteryPercent: Int = 15,

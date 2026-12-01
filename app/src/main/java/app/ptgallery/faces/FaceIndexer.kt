@@ -6,16 +6,15 @@ import app.ptgallery.common.backup.ConditionEvaluator
 import app.ptgallery.common.backup.ConditionSettings
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.faces.ClusterFace
-import app.ptgallery.common.faces.Embeddings
 import app.ptgallery.common.faces.FaceAlignment
 import app.ptgallery.common.faces.FaceClusterer
 import app.ptgallery.common.faces.FaceQualityInput
 import app.ptgallery.common.faces.FaceQualityPolicy
+import app.ptgallery.common.faces.FaceSourcePolicy
 import app.ptgallery.common.faces.Sharpness
-import app.ptgallery.common.faces.VideoSampling
-import app.ptgallery.common.model.MediaKind
 import app.ptgallery.common.model.WaitReason
 import app.ptgallery.data.db.FaceEmbeddingEntity
+import app.ptgallery.data.db.FaceReclusterEntity
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.MediaFaceCrossRef
 import app.ptgallery.data.db.PersonClusterEntity
@@ -41,7 +40,10 @@ fun ByteArray.toEmbedding(): FloatArray {
 
 data class IndexResult(val processed: Int, val facesFound: Int, val stoppedBy: WaitReason? = null)
 
-/** Detects, filters, embeds and clusters faces. Everything happens on this device. */
+/**
+ * Detects, filters, embeds and clusters faces in still photos. Videos, video frames, video
+ * thumbnails and animations are never analysed. Everything happens on this device.
+ */
 class FaceIndexer(
     private val database: PtgDatabase,
     private val frames: FrameDecoder,
@@ -58,7 +60,6 @@ class FaceIndexer(
     val modelId: String get() = embedder.model.id
 
     private class Candidate(
-        val frameTimeMs: Long,
         val box: FloatArray,
         val score: Float,
         val embedding: FloatArray,
@@ -66,11 +67,12 @@ class FaceIndexer(
 
     suspend fun indexPending(onProgress: suspend (Int) -> Unit = {}): IndexResult = mutex.withLock {
         withContext(compute) {
+            removeNonStillFacesLocked()
             var processed = 0
             var found = 0
             try {
                 while (true) {
-                    val batch = database.localMedia().needingFaceIndex(modelId, BATCH)
+                    val batch = database.localMedia().needingFaceIndex(modelId, STILL_TYPES, BATCH)
                     if (batch.isEmpty()) break
                     for (item in batch) {
                         currentCoroutineContext().ensureActive()
@@ -96,22 +98,19 @@ class FaceIndexer(
     }
 
     private suspend fun indexOne(item: LocalMediaEntity): Int {
-        var candidates = ArrayList<Candidate>()
-        try {
-            if (item.kind == MediaKind.PHOTO) {
+        val candidates = ArrayList<Candidate>()
+        // Checked again here, so a video can't be decoded even if one were ever selected.
+        val still = FaceSourcePolicy.isEligible(item.kind, item.mimeType) && !FaceSourcePolicy.isVideoUri(item.uri)
+        if (still) {
+            try {
                 frames.photo(item.uri)?.let { bitmap ->
-                    candidates.addAll(analyse(bitmap, STILL_FRAME))
+                    candidates.addAll(analyse(bitmap))
                     bitmap.recycle()
                 }
-            } else {
-                frames.videoFrames(item.uri, VideoSampling.frameTimesMs(item.durationMs)) { time, bitmap ->
-                    candidates.addAll(analyse(bitmap, time))
-                }
-                candidates = ArrayList(distinctSightings(candidates))
+            } catch (_: AppException) {
+                // An undecodable item is marked as analysed so it cannot stall the queue.
+                candidates.clear()
             }
-        } catch (_: AppException) {
-            // An undecodable item is marked as analysed so it cannot stall the queue.
-            candidates.clear()
         }
         database.withTransaction {
             // The user may have disabled grouping or erased face data while this ran.
@@ -120,7 +119,7 @@ class FaceIndexer(
             for (candidate in candidates) {
                 val faceId = database.faces().insertEmbedding(
                     FaceEmbeddingEntity(
-                        mediaKey = item.mediaKey, frameTimeMs = candidate.frameTimeMs, left = candidate.box[0],
+                        mediaKey = item.mediaKey, frameTimeMs = STILL_FRAME, left = candidate.box[0],
                         top = candidate.box[1], right = candidate.box[2], bottom = candidate.box[3],
                         quality = candidate.score, embedding = candidate.embedding.toBlob(), modelId = modelId,
                     ),
@@ -132,7 +131,7 @@ class FaceIndexer(
         return candidates.size
     }
 
-    private suspend fun analyse(bitmap: Bitmap, frameTimeMs: Long): List<Candidate> {
+    private suspend fun analyse(bitmap: Bitmap): List<Candidate> {
         val crops = ArrayList<Bitmap>()
         val accepted = ArrayList<Pair<FloatArray, Float>>()
         for (face in detector.detect(bitmap)) {
@@ -163,19 +162,52 @@ class FaceIndexer(
         }
         val embeddings = embedder.embed(crops)
         crops.forEach(Bitmap::recycle)
-        return embeddings.mapIndexed { i, vector -> Candidate(frameTimeMs, accepted[i].first, accepted[i].second, vector) }
+        return embeddings.mapIndexed { i, vector -> Candidate(accepted[i].first, accepted[i].second, vector) }
     }
 
-    /** Keeps the best view of each face in a video instead of one entry per sampled frame. */
-    private fun distinctSightings(candidates: List<Candidate>): List<Candidate> {
-        val kept = ArrayList<Candidate>()
-        for (candidate in candidates.sortedByDescending { it.score }) {
-            val duplicate = kept.any {
-                Embeddings.dot(it.embedding, candidate.embedding) >= VideoSampling.SAME_SIGHTING_SIMILARITY
+    /**
+     * Removes face data that didn't come from a still photo (older versions analysed video
+     * frames) and recalculates the groups that lost faces. Safe to run any number of times.
+     *
+     * @return the number of faces removed.
+     */
+    suspend fun removeNonStillFaces(): Int = mutex.withLock { withContext(compute) { removeNonStillFacesLocked() } }
+
+    private suspend fun removeNonStillFacesLocked(): Int {
+        val faces = database.faces()
+        val removed = database.withTransaction {
+            val doomed = faces.ineligibleFaces(STILL_TYPES)
+            for (chunk in doomed.chunked(500)) {
+                faces.addReclusterPending(faces.peopleOfFaces(chunk).map(::FaceReclusterEntity))
+                faces.deleteRejections(chunk)
+                faces.deleteRefs(chunk)
+                faces.deleteEmbeddings(chunk)
             }
-            if (!duplicate) kept += candidate
+            doomed.size
         }
-        return kept
+        recalculatePendingLocked()
+        return removed
+    }
+
+    /** Named, hidden and hand-corrected groups keep their photos; automatic ones are rebuilt. */
+    private suspend fun recalculatePendingLocked() {
+        val faces = database.faces()
+        val pending = faces.reclusterPending()
+        if (pending.isEmpty()) return
+        database.withTransaction {
+            val people = faces.people().associateBy { it.personId }
+            for (id in pending) {
+                val person = people[id] ?: continue
+                val refs = faces.refsForPerson(id)
+                val keep = refs.isNotEmpty() &&
+                    (!person.name.isNullOrBlank() || person.hidden || refs.any { it.userAssigned })
+                if (keep) continue
+                refs.forEach { faces.upsertRef(it.copy(personId = null)) }
+                faces.deletePeople(listOf(id))
+            }
+            pending.chunked(500).forEach { faces.removeReclusterPending(it) }
+        }
+        clusterLocked()
     }
 
     suspend fun cluster() = mutex.withLock { withContext(compute) { clusterLocked() } }
@@ -221,8 +253,11 @@ class FaceIndexer(
         }
     }
 
-    private companion object {
-        const val BATCH = 20
-        const val STILL_FRAME = -1L
+    companion object {
+        private const val BATCH = 20
+        private const val STILL_FRAME = -1L
+
+        /** The still-image types the database queries select. */
+        val STILL_TYPES: List<String> = FaceSourcePolicy.STILL_IMAGE_TYPES.sorted()
     }
 }

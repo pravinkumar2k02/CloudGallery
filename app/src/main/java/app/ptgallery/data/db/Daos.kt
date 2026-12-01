@@ -7,6 +7,8 @@ import androidx.room.Query
 import androidx.room.Update
 import androidx.room.Upsert
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
+import app.ptgallery.common.model.RemoteAvailability
 import kotlinx.coroutines.flow.Flow
 
 data class StatusCount(val kind: String, val status: BackupStatus, val count: Int)
@@ -31,6 +33,9 @@ interface LocalMediaDao {
     @Query("SELECT * FROM local_media WHERE availability = 'AVAILABLE' ORDER BY takenAtMs DESC, mediaKey")
     fun observeAvailable(): Flow<List<LocalMediaEntity>>
 
+    @Query("SELECT * FROM local_media")
+    fun observeAll(): Flow<List<LocalMediaEntity>>
+
     @Query("SELECT * FROM local_media WHERE mediaKey = :key")
     suspend fun get(key: String): LocalMediaEntity?
 
@@ -46,6 +51,9 @@ interface LocalMediaDao {
     @Query("SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND sizeBytes = :size")
     suspend fun withSize(size: Long): List<LocalMediaEntity>
 
+    @Query("SELECT * FROM local_media WHERE backupObjectId = :objectId")
+    suspend fun linkedTo(objectId: String): List<LocalMediaEntity>
+
     /** Candidates for automatic backup: never queued, or removed from backup state by a content change. */
     @Query(
         "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND excluded = 0 AND status = 'DISCOVERED' " +
@@ -53,14 +61,45 @@ interface LocalMediaDao {
     )
     suspend fun unqueued(): List<LocalMediaEntity>
 
+    /**
+     * Items skipped because of the size limit or an unknown size, and those whose skip has
+     * since been lifted without queueing them.
+     */
     @Query(
-        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND (faceModelId IS NULL OR faceModelId != :modelId) " +
-            "ORDER BY takenAtMs DESC LIMIT :limit",
+        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND excluded = 0 AND (status IN " +
+            "('SKIPPED_SIZE_LIMIT','SIZE_UNKNOWN') OR (status = 'DISCOVERED' AND sizeSkipLifted = 1)) " +
+            "ORDER BY takenAtMs DESC",
     )
-    suspend fun needingFaceIndex(modelId: String, limit: Int): List<LocalMediaEntity>
+    suspend fun skipped(): List<LocalMediaEntity>
 
-    @Query("SELECT COUNT(*) FROM local_media WHERE availability = 'AVAILABLE' AND faceModelId = :modelId")
-    fun observeFaceIndexedCount(modelId: String): Flow<Int>
+    @Query(
+        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND excluded = 0 AND (status IN " +
+            "('SKIPPED_SIZE_LIMIT','SIZE_UNKNOWN') OR (status = 'DISCOVERED' AND sizeSkipLifted = 1)) " +
+            "ORDER BY takenAtMs DESC",
+    )
+    fun observeSkipped(): Flow<List<LocalMediaEntity>>
+
+    /**
+     * Still images only: face grouping never looks at videos. The MIME list is applied here, again
+     * before decoding and again before anything is stored.
+     */
+    @Query(
+        "SELECT * FROM local_media WHERE availability = 'AVAILABLE' AND kind = 'PHOTO' AND LOWER(mimeType) IN (:types) " +
+            "AND (faceModelId IS NULL OR faceModelId != :modelId) ORDER BY takenAtMs DESC LIMIT :limit",
+    )
+    suspend fun needingFaceIndex(modelId: String, types: List<String>, limit: Int): List<LocalMediaEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM local_media WHERE availability = 'AVAILABLE' AND kind = 'PHOTO' " +
+            "AND LOWER(mimeType) IN (:types) AND faceModelId = :modelId",
+    )
+    fun observeFaceIndexedCount(modelId: String, types: List<String>): Flow<Int>
+
+    @Query(
+        "SELECT COUNT(*) FROM local_media WHERE availability = 'AVAILABLE' AND kind = 'PHOTO' " +
+            "AND LOWER(mimeType) IN (:types)",
+    )
+    fun observeFaceEligibleCount(types: List<String>): Flow<Int>
 
     @Query("UPDATE local_media SET faceModelId = :modelId WHERE mediaKey = :key")
     suspend fun setFaceModel(key: String, modelId: String?)
@@ -74,8 +113,12 @@ interface LocalMediaDao {
     @Update
     suspend fun update(item: LocalMediaEntity)
 
-    @Query("UPDATE local_media SET status = :status, backupObjectId = :objectId WHERE mediaKey = :key")
+    @Query("UPDATE local_media SET status = :status, backupObjectId = :objectId, sizeSkipLifted = 0 WHERE mediaKey = :key")
     suspend fun setBackupState(key: String, status: BackupStatus, objectId: String?)
+
+    /** The item fits the size limit again but isn't queued yet. */
+    @Query("UPDATE local_media SET status = 'DISCOVERED', sizeSkipLifted = 1 WHERE mediaKey = :key")
+    suspend fun liftSizeSkip(key: String)
 
     @Query("UPDATE local_media SET appFavorite = :favorite WHERE mediaKey = :key")
     suspend fun setFavorite(key: String, favorite: Boolean)
@@ -87,7 +130,7 @@ interface LocalMediaDao {
     suspend fun setFingerprint(key: String, sha: String, stamp: String)
 
     @Query("UPDATE local_media SET availability = :availability WHERE mediaKey IN (:keys)")
-    suspend fun setAvailability(keys: List<String>, availability: Availability)
+    suspend fun setAvailability(keys: List<String>, availability: LocalAvailability)
 
     @Query("DELETE FROM local_media WHERE mediaKey IN (:keys)")
     suspend fun delete(keys: List<String>)
@@ -121,6 +164,7 @@ interface BackupDao {
     @Query("SELECT * FROM backup_objects WHERE objectId = :objectId")
     fun observeObject(objectId: String): Flow<BackupObjectEntity?>
 
+    /** Every completed version, including ones whose Telegram copy is gone or damaged. */
     @Query("SELECT * FROM backup_objects WHERE state = 'COMPLETE' ORDER BY createdAtMs DESC")
     fun observeComplete(): Flow<List<BackupObjectEntity>>
 
@@ -130,7 +174,14 @@ interface BackupDao {
     @Query("SELECT * FROM backup_objects WHERE state = :state")
     suspend fun objectsInState(state: ObjectState): List<BackupObjectEntity>
 
-    @Query("SELECT * FROM backup_objects WHERE state = 'COMPLETE' AND plaintextSha256 = :sha AND vaultId = :vaultId LIMIT 1")
+    @Query("SELECT * FROM backup_objects")
+    suspend fun allObjects(): List<BackupObjectEntity>
+
+    /** Only a copy Telegram can still provide counts as an existing backup. */
+    @Query(
+        "SELECT * FROM backup_objects WHERE state = 'COMPLETE' AND remoteAvailability IN ('AVAILABLE','UNKNOWN') " +
+            "AND plaintextSha256 = :sha AND vaultId = :vaultId LIMIT 1",
+    )
     suspend fun findCompleteByHash(sha: String, vaultId: String): BackupObjectEntity?
 
     @Query("SELECT * FROM backup_objects WHERE mediaKey = :mediaKey ORDER BY version DESC")
@@ -139,14 +190,23 @@ interface BackupDao {
     @Query("UPDATE backup_objects SET state = :state, completedAtMs = :completedAt WHERE objectId = :objectId")
     suspend fun setObjectState(objectId: String, state: ObjectState, completedAt: Long?)
 
+    @Query(
+        "UPDATE backup_objects SET remoteAvailability = :availability, remoteCheckedAtMs = :checkedAt " +
+            "WHERE objectId = :objectId",
+    )
+    suspend fun setRemoteAvailability(objectId: String, availability: RemoteAvailability, checkedAt: Long)
+
+    @Query("UPDATE backup_objects SET mediaKey = :mediaKey WHERE objectId = :objectId")
+    suspend fun setMediaKey(objectId: String, mediaKey: String?)
+
+    @Query("UPDATE backup_objects SET metadataJson = :metadataJson WHERE objectId = :objectId")
+    suspend fun setMetadata(objectId: String, metadataJson: String)
+
     @Query("DELETE FROM backup_objects WHERE objectId = :objectId")
     suspend fun deleteObject(objectId: String)
 
     @Query("SELECT COALESCE(SUM(r.ciphertextSize), 0) FROM remote_files r JOIN backup_objects o USING(objectId) WHERE o.state = 'COMPLETE' AND r.state = 'CONFIRMED'")
     fun observeEncryptedBytes(): Flow<Long>
-
-    @Query("SELECT COUNT(*) FROM backup_objects WHERE state = 'COMPLETE' AND kind = :kind")
-    fun observeCompleteCount(kind: String): Flow<Int>
 
     @Upsert
     suspend fun upsertPart(part: RemoteFileEntity)
@@ -163,6 +223,12 @@ interface BackupDao {
     @Query("UPDATE remote_files SET state = :state WHERE objectId = :objectId AND partIndex = :partIndex")
     suspend fun setPartState(objectId: String, partIndex: Int, state: PartState)
 
+    @Query(
+        "SELECT chatId FROM remote_files WHERE chatId != 0 " +
+            "UNION SELECT chatId FROM encrypted_catalogs WHERE chatId != 0",
+    )
+    suspend fun chatsWithBackups(): List<Long>
+
     @Insert
     suspend fun insertCatalog(catalog: EncryptedCatalogEntity): Long
 
@@ -177,6 +243,79 @@ interface BackupDao {
 
     @Query("DELETE FROM encrypted_catalogs")
     suspend fun clearCatalogs()
+}
+
+/** An album with the number of completed backups in it. */
+data class BackupAlbumSummary(
+    val backupAlbumId: String,
+    val displayName: String,
+    val relativePath: String,
+    val itemCount: Int,
+    /** The most recently backed-up member, used for the cover. */
+    val coverObjectId: String?,
+)
+
+@Dao
+interface BackupAlbumDao {
+    @Upsert
+    suspend fun upsert(album: BackupAlbumEntity)
+
+    @Query("SELECT * FROM backup_albums WHERE backupAlbumId = :id")
+    suspend fun get(id: String): BackupAlbumEntity?
+
+    @Query("SELECT * FROM backup_albums WHERE backupAlbumId = :id")
+    fun observe(id: String): Flow<BackupAlbumEntity?>
+
+    @Query("SELECT * FROM backup_albums")
+    suspend fun all(): List<BackupAlbumEntity>
+
+    @Query("SELECT * FROM backup_albums WHERE originalLocalBucketId = :bucketId ORDER BY createdAtMs, backupAlbumId LIMIT 1")
+    suspend fun forBucket(bucketId: String): BackupAlbumEntity?
+
+    @Query(
+        "SELECT * FROM backup_albums WHERE originalLocalBucketId IS NULL AND relativePath = :relativePath " +
+            "AND displayName = :displayName ORDER BY createdAtMs, backupAlbumId LIMIT 1",
+    )
+    suspend fun importedMatching(relativePath: String, displayName: String): BackupAlbumEntity?
+
+    /** Counts completed backups only; an album with none is still listed, as empty. */
+    @Query(
+        "SELECT a.backupAlbumId AS backupAlbumId, a.displayName AS displayName, a.relativePath AS relativePath, " +
+            "COUNT(o.objectId) AS itemCount, " +
+            "(SELECT o2.objectId FROM backup_album_media m2 JOIN backup_objects o2 ON o2.objectId = m2.backupObjectId " +
+            "WHERE m2.backupAlbumId = a.backupAlbumId AND o2.state = 'COMPLETE' ORDER BY o2.createdAtMs DESC, o2.objectId LIMIT 1) " +
+            "AS coverObjectId " +
+            "FROM backup_albums a LEFT JOIN backup_album_media m ON m.backupAlbumId = a.backupAlbumId " +
+            "LEFT JOIN backup_objects o ON o.objectId = m.backupObjectId AND o.state = 'COMPLETE' " +
+            "GROUP BY a.backupAlbumId ORDER BY a.displayName COLLATE NOCASE, a.backupAlbumId",
+    )
+    fun observeSummaries(): Flow<List<BackupAlbumSummary>>
+
+    /** Exactly the completed backups that belong to one album; never anything else. */
+    @Query(
+        "SELECT o.* FROM backup_album_media m JOIN backup_objects o ON o.objectId = m.backupObjectId " +
+            "WHERE m.backupAlbumId = :albumId AND o.state = 'COMPLETE' ORDER BY o.createdAtMs DESC, o.objectId",
+    )
+    fun observeMembers(albumId: String): Flow<List<BackupObjectEntity>>
+
+    /** @return the row ids, -1 for memberships that already existed. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun link(refs: List<BackupAlbumMediaCrossRef>): List<Long>
+
+    @Query("SELECT backupObjectId FROM backup_album_media WHERE backupAlbumId = :albumId")
+    suspend fun memberIds(albumId: String): List<String>
+
+    @Query("SELECT * FROM backup_album_media WHERE backupObjectId = :objectId")
+    suspend fun membershipsOf(objectId: String): List<BackupAlbumMediaCrossRef>
+
+    @Query("SELECT * FROM backup_album_media")
+    suspend fun memberships(): List<BackupAlbumMediaCrossRef>
+
+    @Query("DELETE FROM backup_album_media WHERE backupAlbumId = :albumId AND backupObjectId IN (:objectIds)")
+    suspend fun unlink(albumId: String, objectIds: List<String>)
+
+    @Query("DELETE FROM backup_albums")
+    suspend fun clear()
 }
 
 @Dao
@@ -281,6 +420,37 @@ interface FaceDao {
     @Query("DELETE FROM face_embeddings WHERE mediaKey IN (:mediaKeys)")
     suspend fun deleteForMedia(mediaKeys: List<String>)
 
+    /**
+     * Faces that must not exist: from video frames, videos, GIFs (re-analysed so that only still
+     * ones are kept) or media that is no longer indexed.
+     */
+    @Query(
+        "SELECT e.faceId FROM face_embeddings e LEFT JOIN local_media m ON m.mediaKey = e.mediaKey " +
+            "WHERE e.frameTimeMs >= 0 OR m.mediaKey IS NULL OR m.kind != 'PHOTO' OR LOWER(m.mimeType) NOT IN (:types)",
+    )
+    suspend fun ineligibleFaces(types: List<String>): List<Long>
+
+    @Query("SELECT DISTINCT personId FROM media_face_cross_ref WHERE faceId IN (:faceIds) AND personId IS NOT NULL")
+    suspend fun peopleOfFaces(faceIds: List<Long>): List<Long>
+
+    @Query("DELETE FROM media_face_cross_ref WHERE faceId IN (:faceIds)")
+    suspend fun deleteRefs(faceIds: List<Long>)
+
+    @Query("DELETE FROM face_rejections WHERE faceId IN (:faceIds)")
+    suspend fun deleteRejections(faceIds: List<Long>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addReclusterPending(items: List<FaceReclusterEntity>)
+
+    @Query("SELECT personId FROM face_recluster_pending")
+    suspend fun reclusterPending(): List<Long>
+
+    @Query("DELETE FROM face_recluster_pending WHERE personId IN (:ids)")
+    suspend fun removeReclusterPending(ids: List<Long>)
+
+    @Query("DELETE FROM face_recluster_pending")
+    suspend fun clearReclusterPending()
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertRejections(items: List<FaceRejectionEntity>)
 
@@ -323,11 +493,20 @@ interface RestoreDao {
     @Query("SELECT * FROM restore_jobs WHERE objectId = :objectId")
     suspend fun get(objectId: String): RestoreJobEntity?
 
+    @Query("SELECT * FROM restore_jobs WHERE objectId = :objectId")
+    fun observeJob(objectId: String): Flow<RestoreJobEntity?>
+
     @Query("SELECT * FROM restore_jobs ORDER BY createdAtMs DESC")
     fun observe(): Flow<List<RestoreJobEntity>>
 
     @Query("SELECT * FROM restore_jobs WHERE status IN ('QUEUED','DOWNLOADING','VERIFYING','DECRYPTING') ORDER BY createdAtMs")
     suspend fun unfinished(): List<RestoreJobEntity>
+
+    @Query("SELECT * FROM restore_jobs WHERE exportPolicy IS NOT NULL AND status = 'READY' ORDER BY createdAtMs")
+    suspend fun awaitingExport(): List<RestoreJobEntity>
+
+    @Query("SELECT * FROM restore_jobs WHERE previewPath IS NOT NULL")
+    suspend fun withPreviews(): List<RestoreJobEntity>
 
     @Query("UPDATE restore_jobs SET bytesDone = :done, bytesTotal = :total WHERE objectId = :objectId")
     suspend fun setProgress(objectId: String, done: Long, total: Long)
@@ -335,11 +514,103 @@ interface RestoreDao {
     @Query("DELETE FROM restore_jobs WHERE objectId = :objectId")
     suspend fun delete(objectId: String)
 
-    @Query("UPDATE restore_jobs SET previewPath = NULL, status = 'QUEUED' WHERE status = 'READY'")
-    suspend fun forgetPreviews()
-
     @Query("DELETE FROM restore_jobs WHERE status = 'READY'")
     suspend fun deleteReadyJobs()
+}
+
+@Dao
+interface RemoteTaskDao {
+    @Upsert
+    suspend fun upsert(task: RemoteTaskEntity)
+
+    @Query("SELECT * FROM remote_tasks WHERE kind = :kind")
+    suspend fun get(kind: RemoteTaskKind): RemoteTaskEntity?
+
+    @Query("SELECT * FROM remote_tasks WHERE kind = :kind")
+    fun observe(kind: RemoteTaskKind): Flow<RemoteTaskEntity?>
+
+    /** Asks a running task to stop; it checks this between every step. */
+    @Query("UPDATE remote_tasks SET cancelRequested = 1, updatedAtMs = :now WHERE kind = :kind AND runId = :runId")
+    suspend fun requestCancel(kind: RemoteTaskKind, runId: String, now: Long)
+
+    @Query("SELECT cancelRequested FROM remote_tasks WHERE kind = :kind AND runId = :runId")
+    suspend fun cancelRequested(kind: RemoteTaskKind, runId: String): Boolean?
+
+    @Query("DELETE FROM remote_tasks")
+    suspend fun clear()
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addInventory(items: List<RemoteInventoryEntity>)
+
+    @Query("SELECT * FROM remote_inventory WHERE runId = :runId")
+    suspend fun inventory(runId: String): List<RemoteInventoryEntity>
+
+    @Query("DELETE FROM remote_inventory WHERE runId = :runId")
+    suspend fun deleteInventory(runId: String)
+
+    @Query("DELETE FROM remote_inventory WHERE runId NOT IN (SELECT runId FROM remote_tasks)")
+    suspend fun deleteOrphanedInventory()
+
+    @Upsert
+    suspend fun upsertResults(items: List<RecoveryItemEntity>)
+
+    @Query("SELECT * FROM recovery_items WHERE runId = :runId ORDER BY takenAtMs DESC, itemKey")
+    fun observeResults(runId: String): Flow<List<RecoveryItemEntity>>
+
+    @Query("SELECT * FROM recovery_items WHERE runId = :runId ORDER BY takenAtMs DESC, itemKey")
+    suspend fun results(runId: String): List<RecoveryItemEntity>
+
+    @Query("SELECT * FROM recovery_items WHERE runId = :runId AND itemKey IN (:keys)")
+    suspend fun resultsByKey(runId: String, keys: List<String>): List<RecoveryItemEntity>
+
+    @Query("UPDATE recovery_items SET actionState = :state WHERE runId = :runId AND itemKey IN (:keys)")
+    suspend fun setActionState(runId: String, keys: List<String>, state: String?)
+
+    @Query("DELETE FROM recovery_items WHERE runId NOT IN (SELECT runId FROM remote_tasks)")
+    suspend fun deleteOrphanedResults()
+}
+
+@Dao
+interface PreviewDao {
+    @Upsert
+    suspend fun upsert(job: PreviewJobEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(job: PreviewJobEntity)
+
+    @Query("SELECT * FROM preview_jobs WHERE objectId = :objectId")
+    suspend fun get(objectId: String): PreviewJobEntity?
+
+    @Query("SELECT * FROM preview_jobs")
+    fun observeAll(): Flow<List<PreviewJobEntity>>
+
+    @Query("SELECT * FROM preview_jobs WHERE objectId = :objectId")
+    fun observe(objectId: String): Flow<PreviewJobEntity?>
+
+    /** Newest requests first: they're the ones on screen. */
+    @Query(
+        "SELECT * FROM preview_jobs WHERE status IN ('QUEUED','DOWNLOADING','DECRYPTING') " +
+            "ORDER BY explicit DESC, updatedAtMs DESC, objectId LIMIT :limit",
+    )
+    suspend fun pending(limit: Int): List<PreviewJobEntity>
+
+    @Query("SELECT COUNT(*) FROM preview_jobs WHERE status IN ('QUEUED','DOWNLOADING','DECRYPTING')")
+    suspend fun pendingCount(): Int
+
+    @Query("UPDATE preview_jobs SET status = 'QUEUED' WHERE status IN ('WAITING_NETWORK','DOWNLOADING','DECRYPTING')")
+    suspend fun requeueInterrupted()
+
+    @Query("UPDATE preview_jobs SET status = 'WAITING_NETWORK' WHERE status = 'QUEUED'")
+    suspend fun markQueuedWaiting()
+
+    @Query("DELETE FROM preview_jobs WHERE objectId = :objectId")
+    suspend fun delete(objectId: String)
+
+    @Query("DELETE FROM preview_jobs WHERE status IN ('WRONG_KEY','NEEDS_DOWNLOAD','FAILED','WAITING_NETWORK')")
+    suspend fun forgetRetriable()
+
+    @Query("DELETE FROM preview_jobs")
+    suspend fun clear()
 }
 
 @Dao
@@ -352,6 +623,10 @@ interface RestoredPersonDao {
 
     @Query("SELECT * FROM restored_people")
     suspend fun all(): List<RestoredPersonEntity>
+
+    /** Replaced per index, so importing one backup keeps the names from others. */
+    @Query("DELETE FROM restored_people WHERE objectId IN (:objectIds)")
+    suspend fun deleteFor(objectIds: List<String>)
 
     @Query("DELETE FROM restored_people")
     suspend fun clear()

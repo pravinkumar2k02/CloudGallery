@@ -87,7 +87,7 @@ class RootViewModel @Inject constructor(
             lock.authenticating = true
             try {
                 val allowCredential = settings.current().allowDeviceCredential
-                when (authenticator.authenticate(AuthRequest(title, "Private Telegram Gallery", allowCredential, proof))) {
+                when (authenticator.authenticate(AuthRequest(title, "Cloud Gallery", allowCredential, proof))) {
                     AuthResult.SUCCESS -> {
                         local.update { it.copy(lockMessage = null) }
                         onSuccess()

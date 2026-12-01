@@ -99,7 +99,10 @@ fun SettingsHubScreen(viewModel: SettingsViewModel, state: SettingsUiState, navi
             },
             Icons.Default.EnhancedEncryption, navigation.encryption,
         )
-        NavigationRow("Network, battery and storage", "When uploads may run", Icons.Default.Wifi, navigation.network)
+        NavigationRow(
+            "Network, battery and storage", "When uploads may run, and the file-size limit", Icons.Default.Wifi,
+            navigation.network,
+        )
         NavigationRow("Security", "App lock and restore protection", Icons.Default.Security, navigation.security)
         NavigationRow("Face grouping", "On-device people groups", Icons.Default.Face, navigation.faces)
         NavigationRow("Privacy dashboard", "What stays here and what is uploaded", Icons.Default.PrivacyTip, navigation.privacy)
@@ -188,6 +191,11 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
             style = MaterialTheme.typography.bodySmall,
         )
 
+        SizeLimitSection(
+            current.maxBackupFileBytes, state.skippedCount, viewModel::setSizeLimit, viewModel::reevaluateSkipped,
+            state.fitsAgainCount,
+        )
+
         SectionTitle("Automatic backup")
         SwitchRow(
             "Back up new photos and videos", current.autoBackupNewMedia,
@@ -230,7 +238,7 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
 
         SectionTitle("Storage")
         LabelValue("Encrypted files waiting to upload", Formats.bytes(state.storage.ciphertextBytes))
-        LabelValue("Restore cache (private)", Formats.bytes(state.storage.restoreBytes))
+        LabelValue("Restore downloads and previews (private)", Formats.bytes(state.storage.restoreBytes))
         LabelValue("Local index", Formats.bytes(state.storage.databaseBytes))
         LabelValue("Free space", Formats.bytes(state.storage.freeBytes))
         OutlinedButton(onClick = viewModel::clearPreviews, Modifier.fillMaxWidth()) { Text("Clear restore cache") }
@@ -365,7 +373,7 @@ fun PrivacyScreen(viewModel: SettingsViewModel, state: SettingsUiState, onBack: 
         SectionTitle("Stays on this device")
         Text(
             "• Your original photos and videos (never deleted or changed by backup)\n" +
-                "• Thumbnails and previews (memory only, except restored previews in private storage)\n" +
+                "• Thumbnails of backups, and downloaded previews for up to a day, in this app's private cache\n" +
                 "• Face images (never stored) and face measurements (${state.faceCount} faces, encrypted database)\n" +
                 "• The local index, history and settings\n" +
                 "• Encryption keys, sealed by Android Keystore\n" +
@@ -375,7 +383,7 @@ fun PrivacyScreen(viewModel: SettingsViewModel, state: SettingsUiState, onBack: 
         SectionTitle("Sent to Telegram")
         Text(
             "• Encrypted media parts and an encrypted index (${state.backedUpObjects} backed-up versions)\n" +
-                "• Inside the encryption: file names, folders, dates, album and, if enabled, person names\n" +
+                "• Inside the encryption: file names, folders, dates, albums, a small thumbnail and, if enabled, person names\n" +
                 "• Readable by Telegram: random file names, a fixed caption, file sizes, photo or video type of each " +
                 "part, upload times and your account\n" +
                 "• During sign-in: your phone number, login code and any two-step password, handled by Telegram's library",

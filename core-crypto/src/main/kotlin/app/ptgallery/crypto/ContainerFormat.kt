@@ -55,6 +55,31 @@ object PtgFormat {
         minOf(chunkSize.toLong(), plaintextSize - chunkIndex.toLong() * chunkSize).coerceAtLeast(0).toInt()
 }
 
+/** Works out how much of a container's start holds its header and encrypted metadata. */
+object PtgPrefix {
+    private const val FIXED = 4 + 2 + 1 + 1 + 4
+
+    /**
+     * @return the number of leading bytes [SealedHeader.read] needs, or null if [prefix] is too
+     *   short to tell.
+     * @throws AppException CorruptedData if [prefix] is not the start of a container.
+     */
+    fun requiredLength(prefix: ByteArray): Int? {
+        if (prefix.size < FIXED) return null
+        if (!prefix.copyOf(PtgFormat.MAGIC.size).contentEquals(PtgFormat.MAGIC)) throw AppException(AppError.CorruptedData)
+        val headerLength = intAt(prefix, FIXED - 4)
+        if (headerLength !in 1..PtgFormat.MAX_HEADER_BYTES) throw AppException(AppError.CorruptedData)
+        val metadataLengthAt = FIXED + headerLength + AesGcm.NONCE_BYTES
+        if (prefix.size < metadataLengthAt + 4) return null
+        val metadataLength = intAt(prefix, metadataLengthAt)
+        if (metadataLength !in AesGcm.TAG_BYTES..PtgFormat.MAX_METADATA_BYTES) throw AppException(AppError.CorruptedData)
+        return metadataLengthAt + 4 + metadataLength
+    }
+
+    private fun intAt(bytes: ByteArray, offset: Int): Int =
+        (0 until 4).fold(0) { value, i -> (value shl 8) or (bytes[offset + i].toInt() and 0xFF) }
+}
+
 /** The plaintext, authenticated header of one container. */
 class ContainerHeader(
     val type: ContainerType,

@@ -4,10 +4,13 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -54,6 +57,7 @@ import app.ptgallery.ui.common.EmptyState
 import app.ptgallery.ui.common.ErrorText
 import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.LabelValue
+import app.ptgallery.ui.common.LocalOpenSettings
 import app.ptgallery.ui.common.MessageEffect
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.gallery.GalleryViewModel
@@ -95,14 +99,24 @@ fun ViewerScreen(
     var info by rememberSaveable { mutableStateOf(false) }
     val item = state.items.getOrNull(pager.currentPage)
 
-    Scaffold(containerColor = Color.Black, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
-        Box(Modifier.fillMaxSize()) {
+    // The top bar's height below the status bar, kept clear above videos.
+    val topBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+
+    // No insets from the frame, so its padding is zero: the video controls and bars handle the
+    // insets themselves.
+    Scaffold(
+        containerColor = Color.Black,
+        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { framePadding ->
+        Box(Modifier.fillMaxSize().padding(framePadding)) {
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { state.items[it].mediaKey }) { page ->
                 val media = state.items[page]
                 if (media.kind == MediaKind.PHOTO) {
                     ZoomableImage(media.uri, "Photo taken ${Formats.dateTime(media.takenAtMs)}") { chrome = !chrome }
                 } else if (page == pager.settledPage) {
-                    VideoPlayer(media.uri.toUri(), Modifier.padding(padding).padding(top = 64.dp))
+                    // The viewer's top bar follows the video controls.
+                    VideoPlayer(media.uri.toUri(), topBarHeight = topBarHeight) { chrome = it }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         AsyncImage(media.uri, contentDescription = null, Modifier.fillMaxSize())
@@ -110,7 +124,7 @@ fun ViewerScreen(
                     }
                 }
             }
-            if (item != null && (chrome || item.kind == MediaKind.VIDEO)) {
+            if (item != null && chrome) {
                 ViewerBar(viewModel, state, gallery, item, onBack) { info = true }
                 if (item.kind == MediaKind.PHOTO) {
                     val status = if (item.status.hasRemoteCopy) "Backed up, encrypted with AES-256-GCM" else ErrorText.status(item.status)
@@ -139,6 +153,7 @@ private fun ViewerBar(
 ) {
     val context = LocalContext.current
     val systemScreens = LocalSystemScreens.current
+    val openSettings = LocalOpenSettings.current
     var menu by remember { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(ViewerConfirm.NONE) }
     val deleteFromDevice = rememberDeviceDelete(gallery::deleteFromDevice, gallery::afterDeviceDelete)
@@ -186,6 +201,9 @@ private fun ViewerBar(
                     enabled = item.mediaStoreId != 0L,
                     onClick = { menu = false; confirm = ViewerConfirm.DELETE_DEVICE },
                 )
+                if (openSettings != null) {
+                    DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; openSettings() })
+                }
             }
         },
     )

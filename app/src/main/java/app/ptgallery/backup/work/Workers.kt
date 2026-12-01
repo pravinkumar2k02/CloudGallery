@@ -17,11 +17,17 @@ import app.ptgallery.common.model.WaitReason
 import app.ptgallery.common.telegram.TelegramAuthState
 import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.data.db.PtgDatabase
+import app.ptgallery.data.db.RemoteTaskKind
 import app.ptgallery.data.media.MediaScanner
+import app.ptgallery.data.network.NetworkLeases
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.faces.FaceIndexer
+import app.ptgallery.preview.PreviewLoader
 import app.ptgallery.restore.RestoreEngine
+import app.ptgallery.sync.RemoteTaskControl
+import app.ptgallery.sync.TaskResult
 import app.ptgallery.ui.common.ErrorText
+import app.ptgallery.ui.common.RemoteTaskText
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.AndroidEntryPoint
@@ -233,14 +239,166 @@ class RestoreWorker @AssistedInject constructor(
     private val restore: RestoreEngine,
     private val gateway: TelegramGateway,
     private val notifications: BackupNotifications,
+    private val leases: NetworkLeases,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val text = applicationContext.getString(app.ptgallery.R.string.notification_preparing)
         tryForeground(notifications.restoreForeground(id, text, null))
-        gateway.start()
-        withTimeoutOrNull(45_000) { gateway.authState.first { it is TelegramAuthState.Authorized } }
-        restore.runPending(inputData.getBoolean(WorkManagerBackupScheduler.KEY_ALLOW_MOBILE, false))
+        val allowMobile = inputData.getBoolean(WorkManagerBackupScheduler.KEY_ALLOW_MOBILE, false)
+        leases.hold(allowMobile) {
+            gateway.start()
+            withTimeoutOrNull(45_000) { gateway.authState.first { it is TelegramAuthState.Authorized } }
+            restore.runPending(allowMobile)
+        }
         return Result.success()
+    }
+}
+
+/** Downloads one item so it can be viewed; unique per item, so it never runs twice at once. */
+@HiltWorker
+class OpenWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted parameters: WorkerParameters,
+    private val restore: RestoreEngine,
+    private val gateway: TelegramGateway,
+    private val notifications: BackupNotifications,
+    private val leases: NetworkLeases,
+) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val objectId = inputData.getString(WorkManagerBackupScheduler.KEY_OBJECT_ID) ?: return Result.success()
+        val text = applicationContext.getString(app.ptgallery.R.string.notification_preparing)
+        tryForeground(notifications.restoreForeground(id, text, null))
+        val allowMobile = inputData.getBoolean(WorkManagerBackupScheduler.KEY_ALLOW_MOBILE, false)
+        leases.hold(allowMobile) {
+            gateway.start()
+            withTimeoutOrNull(45_000) { gateway.authState.first { it is TelegramAuthState.Authorized } }
+            // The outcome, including any error, is recorded on the restore job the viewer shows.
+            restore.restore(objectId, allowMobile)
+        }
+        return Result.success()
+    }
+}
+
+/** Loads queued thumbnails of backups that aren't on this phone. */
+@HiltWorker
+class PreviewWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted parameters: WorkerParameters,
+    private val previews: PreviewLoader,
+    private val gateway: TelegramGateway,
+    private val leases: NetworkLeases,
+) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val finished = leases.hold(allowOnce = false) {
+            gateway.start()
+            val signedIn = withTimeoutOrNull(45_000) {
+                gateway.authState.first { it != TelegramAuthState.Initializing }
+            } is TelegramAuthState.Authorized
+            // Signed out: queued previews wait until the user signs in again.
+            if (signedIn) previews.processPending() else true
+        }
+        return if (!finished && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+    }
+}
+
+private const val MAX_TASK_ATTEMPTS = 10
+private const val TASK_NOTIFY_INTERVAL_MS = 1_000L
+private const val MIN_TASK_DELAY_MS = 5_000L
+
+/**
+ * Runs a sync or recovery scan as a foreground service, so it keeps its network access and
+ * runs on with the screen off or the app closed. Its progress is saved, so it resumes after
+ * interruptions, with back-off and a limited number of attempts.
+ */
+abstract class RemoteTaskWorker(
+    context: Context,
+    parameters: WorkerParameters,
+    private val control: RemoteTaskControl,
+    private val kind: RemoteTaskKind,
+    private val notifications: BackupNotifications,
+    private val scheduler: BackupScheduler,
+    private val clock: app.ptgallery.di.Clock,
+) : CoroutineWorker(context, parameters) {
+    override suspend fun getForegroundInfo(): ForegroundInfo = notifications.taskForeground(
+        kind, applicationContext.getString(app.ptgallery.R.string.notification_preparing), null,
+    )
+
+    override suspend fun doWork(): Result {
+        val runId = inputData.getString(WorkManagerBackupScheduler.KEY_RUN_ID) ?: return Result.success()
+        var notifying = tryForeground(getForegroundInfo())
+        var lastNotified = 0L
+        val engine = control.engine(kind)
+        val result = engine.run(runId) { task ->
+            val now = clock.now()
+            if (notifying && now - lastNotified >= TASK_NOTIFY_INTERVAL_MS) {
+                lastNotified = now
+                // A refused update must not fail the run that is being reported on.
+                notifying = tryForeground(
+                    notifications.taskForeground(kind, RemoteTaskText.progress(task), RemoteTaskText.percent(task)),
+                )
+            }
+        }
+        return when (result) {
+            is TaskResult.WaitForNetwork -> if (runAttemptCount + 1 < MAX_TASK_ATTEMPTS) {
+                Result.retry()
+            } else {
+                engine.giveUp(runId, result.error)
+                Result.success()
+            }
+
+            is TaskResult.WaitForTelegram -> {
+                val allowOnce = engine.current()?.allowOnce == true
+                val delay = (result.resumeAtMs - clock.now()).coerceAtLeast(MIN_TASK_DELAY_MS)
+                scheduler.remoteTask(kind, runId, allowOnce, delay)
+                Result.success()
+            }
+
+            is TaskResult.Done, TaskResult.Superseded -> Result.success()
+        }
+    }
+}
+
+@HiltWorker
+class SyncWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted parameters: WorkerParameters,
+    control: RemoteTaskControl,
+    notifications: BackupNotifications,
+    scheduler: BackupScheduler,
+    clock: app.ptgallery.di.Clock,
+) : RemoteTaskWorker(context, parameters, control, RemoteTaskKind.SYNC, notifications, scheduler, clock)
+
+@HiltWorker
+class RecoveryWorker @AssistedInject constructor(
+    @Assisted context: Context,
+    @Assisted parameters: WorkerParameters,
+    control: RemoteTaskControl,
+    notifications: BackupNotifications,
+    scheduler: BackupScheduler,
+    clock: app.ptgallery.di.Clock,
+) : RemoteTaskWorker(context, parameters, control, RemoteTaskKind.RECOVERY, notifications, scheduler, clock)
+
+/** Handles "Cancel scan" and "Cancel loading" in notifications. Not exported. */
+@AndroidEntryPoint
+class RemoteTaskCancelReceiver : BroadcastReceiver() {
+    @Inject lateinit var control: RemoteTaskControl
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_CANCEL) return
+        val kind = RemoteTaskKind.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_KIND) } ?: return
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                control.cancel(kind)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    companion object {
+        const val ACTION_CANCEL = "app.ptgallery.action.CANCEL_TASK"
+        const val EXTRA_KIND = "kind"
     }
 }
 

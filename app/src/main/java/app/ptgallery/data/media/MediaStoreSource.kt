@@ -13,6 +13,7 @@ import android.provider.OpenableColumns
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import app.ptgallery.common.backup.BackupSizeLimit
 import app.ptgallery.common.backup.ChangeStamp
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.error.AppException
@@ -136,18 +137,17 @@ class MediaStoreSource(private val context: Context, private val io: CoroutineDi
         fun number(column: String) = index(column).let { if (it < 0) 0L else cursor.getLong(it) }
 
         val id = number(MediaStore.MediaColumns._ID)
-        val size = number(MediaStore.MediaColumns.SIZE)
-        // Zero-length rows are files still being written or broken entries.
-        if (size <= 0) return null
         val volume = text(VOLUME_NAME).ifEmpty { LEGACY_VOLUME }
+        val itemUri = ContentUris.withAppendedId(
+            collection(kind, volume.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }), id,
+        )
+        // Zero-length files are still being written or broken; they're skipped.
+        val size = resolveSize(number(MediaStore.MediaColumns.SIZE), itemUri) ?: return null
         val added = number(MediaStore.MediaColumns.DATE_ADDED)
         val modified = number(MediaStore.MediaColumns.DATE_MODIFIED)
         val taken = number(DATE_TAKEN).takeIf { it > 0 } ?: ((added.takeIf { it > 0 } ?: modified) * 1000)
         val bucket = text(BUCKET_NAME)
         val relative = text(RELATIVE_PATH)
-        val itemUri = ContentUris.withAppendedId(
-            collection(kind, volume.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q }), id,
-        )
         return ScannedMedia(
             mediaKey = "ms:$volume:$id",
             uri = itemUri.toString(),
@@ -170,6 +170,41 @@ class MediaStoreSource(private val context: Context, private val io: CoroutineDi
             relativePath = relative.ifEmpty { bucket },
             favorite = number(IS_FAVORITE) == 1L,
         )
+    }
+
+    /**
+     * MediaStore can report no size, or a stale zero. The file itself is then asked.
+     *
+     * @return null for an empty file, or [BackupSizeLimit.UNKNOWN_SIZE] if no size can be found.
+     */
+    private fun resolveSize(reported: Long, uri: Uri): Long? {
+        if (reported > 0) return reported
+        val measured = fileSize(uri)
+        return when {
+            measured > 0 -> measured
+            measured == 0L -> null
+            else -> BackupSizeLimit.UNKNOWN_SIZE
+        }
+    }
+
+    /** The length reported by the open file, or -1 if it can't be determined. */
+    private fun fileSize(uri: Uri): Long {
+        try {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                if (descriptor.length >= 0) return descriptor.length
+                val stat = descriptor.parcelFileDescriptor.statSize
+                if (stat >= 0) return stat
+            }
+        } catch (_: IOException) {
+            return BackupSizeLimit.UNKNOWN_SIZE
+        } catch (_: SecurityException) {
+            return BackupSizeLimit.UNKNOWN_SIZE
+        } catch (_: IllegalArgumentException) {
+            return BackupSizeLimit.UNKNOWN_SIZE
+        } catch (_: UnsupportedOperationException) {
+            return BackupSizeLimit.UNKNOWN_SIZE
+        }
+        return BackupSizeLimit.UNKNOWN_SIZE
     }
 
     override suspend fun stamp(uri: String, origin: MediaOrigin): ChangeStamp? = withContext(io) {
@@ -222,7 +257,7 @@ class MediaStoreSource(private val context: Context, private val io: CoroutineDi
             modified = long("datetaken").takeIf { it > 0 } ?: (long(MediaStore.MediaColumns.DATE_MODIFIED) * 1000)
             duration = long("duration")
         } ?: return null
-        if (size <= 0) return null
+        size = resolveSize(size, uri) ?: return null
         val key = "pick:" + Hashing.sha256Hex(uri.toString().toByteArray()).take(32)
         val seconds = modified / 1000
         return ScannedMedia(

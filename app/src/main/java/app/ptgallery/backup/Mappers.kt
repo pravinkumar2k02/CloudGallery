@@ -23,7 +23,7 @@ fun BackupObjectEntity.metadata(): MediaMetadata =
     runCatching { codec.decodeFromString(MediaMetadata.serializer(), metadataJson) }
         .getOrDefault(MediaMetadata("backup-item", "application/octet-stream"))
 
-fun LocalMediaEntity.toMetadata(locationRedacted: Boolean) = MediaMetadata(
+fun LocalMediaEntity.toMetadata(locationRedacted: Boolean, albumId: String = "") = MediaMetadata(
     displayName = displayName,
     mimeType = mimeType,
     relativePath = relativePath,
@@ -35,6 +35,7 @@ fun LocalMediaEntity.toMetadata(locationRedacted: Boolean) = MediaMetadata(
     durationMs = durationMs,
     favorite = favorite,
     locationMayBeRedacted = locationRedacted,
+    albumId = albumId,
 )
 
 fun BackupObjectEntity.known() = KnownObject(objectId, ContentFingerprint(plaintextSize, plaintextSha256), version)

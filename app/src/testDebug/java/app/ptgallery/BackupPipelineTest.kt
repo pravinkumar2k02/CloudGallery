@@ -7,12 +7,12 @@ import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.backup.Transport
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.common.model.WaitReason
 import app.ptgallery.common.telegram.GatewayNetwork
 import app.ptgallery.common.telegram.RemoteNaming
 import app.ptgallery.common.telegram.UploadRequest
-import app.ptgallery.data.db.Availability
 import app.ptgallery.data.db.ObjectState
 import app.ptgallery.data.media.MediaAccess
 import app.ptgallery.testing.CHUNK
@@ -345,8 +345,9 @@ class BackupPipelineTest {
     }
 
     @Test fun `parts shrink when the server rejects the size`() = runBlocking {
-        // Start with 16-chunk parts; the "server" accepts at most about 8 chunks.
-        app.telegram.faults.rejectAboveBytes = PART * 2 + 3_000
+        // Start with 16-chunk parts; the "server" accepts at most about 8 chunks, plus the header
+        // of the first part, whose encrypted thumbnail is padded to a fixed 40 KiB.
+        app.telegram.faults.rejectAboveBytes = PART * 2 + 3_000 + 44_000
         val bytes = content((PART * 6).toInt(), 6)
         val video = app.media.add("v.mp4", bytes, MediaKind.VIDEO)
         app.scanAndQueue()
@@ -503,12 +504,12 @@ class BackupPipelineTest {
         val entry = app.media.entries.remove(key)!!
         app.scanner.scan()
         assertEquals(
-            Availability.INACCESSIBLE, app.database.localMedia().get(key)!!.availability,
+            LocalAvailability.PERMISSION_LOST, app.database.localMedia().get(key)!!.availability,
         )
         app.media.accessLevel = MediaAccess.FULL
         app.media.entries[key] = entry
         app.scanner.scan()
-        assertEquals(Availability.AVAILABLE, app.database.localMedia().get(key)!!.availability)
+        assertEquals(LocalAvailability.AVAILABLE, app.database.localMedia().get(key)!!.availability)
         assertEquals(BackupStatus.BACKED_UP, app.status(key))
         assertEquals(Transport.WIFI, app.network.current().transport)
         assertEquals(CHUNK, app.objectFor(key)!!.chunkSize)

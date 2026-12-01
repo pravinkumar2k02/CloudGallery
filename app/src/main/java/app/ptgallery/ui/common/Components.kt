@@ -51,7 +51,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,19 +72,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.ptgallery.common.error.AppError
 
-/** Standard screen frame: title, optional back, snackbar, and readable width on large screens. */
+/** Standard screen frame: title, optional back and Settings, snackbar. */
 @Composable
 fun ScreenScaffold(
     title: String,
     onBack: (() -> Unit)? = null,
     snackbar: SnackbarHostState = remember { SnackbarHostState() },
     actions: @Composable () -> Unit = {},
+    showSettings: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(title, Modifier.semantics { heading() }) },
+            AppTopBar(
+                title = title,
                 navigationIcon = {
                     if (onBack != null) {
                         IconButton(onClick = onBack) {
@@ -93,7 +93,8 @@ fun ScreenScaffold(
                         }
                     }
                 },
-                actions = { actions() },
+                actions = actions,
+                showSettings = showSettings,
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },

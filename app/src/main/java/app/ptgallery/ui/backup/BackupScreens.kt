@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ListAlt
@@ -26,12 +28,12 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,11 +62,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.ptgallery.common.backup.BackupSizeLimit
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.model.BackupStatus
 import app.ptgallery.common.telegram.TelegramAuthState
 import app.ptgallery.data.db.BackupEventEntity
 import app.ptgallery.data.db.EventType
+import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.QueueItem
 import app.ptgallery.ui.LocalSystemScreens
 import app.ptgallery.ui.common.EmptyState
@@ -87,7 +92,6 @@ class DashboardNavigation(
     val history: () -> Unit,
     val restore: () -> Unit,
     val networkSettings: () -> Unit,
-    val settings: () -> Unit,
 )
 
 fun authDescription(auth: TelegramAuthState): String = when (auth) {
@@ -116,10 +120,7 @@ fun DashboardScreen(
 ) {
     val snackbar = remember { SnackbarHostState() }
     MessageEffect(state.message, snackbar, onMessageShown)
-    ScreenScaffold(
-        "Backup", snackbar = snackbar,
-        actions = { IconButton(onClick = navigation.settings) { Icon(Icons.Default.Settings, "Settings") } },
-    ) { padding ->
+    ScreenScaffold("Backup", snackbar = snackbar, showSettings = true) { padding ->
         if (state.loading) {
             SkeletonGrid(Modifier.padding(padding))
             return@ScreenScaffold
@@ -139,6 +140,15 @@ fun DashboardScreen(
                     LabelValue("Videos backed up", state.backedUpVideos.toString())
                     LabelValue("Pending", state.pending.toString())
                     LabelValue("Failed", state.failed.toString())
+                    if (state.overLimit.isNotEmpty()) {
+                        LabelValue("Skipped by size limit", state.overLimit.size.toString())
+                    }
+                    if (state.needsAttention.isNotEmpty()) {
+                        LabelValue("Needs attention", "${state.needsAttention.size} of unknown size")
+                    }
+                    if (state.fitsAgain.isNotEmpty()) {
+                        LabelValue("Within the limit again", "${state.fitsAgain.size} to re-evaluate")
+                    }
                     LabelValue("Encrypted backup size", Formats.bytes(state.encryptedBytes))
                     LabelValue("Network policy", state.policy)
                     LabelValue("Last successful backup", Formats.dateTime(state.lastSuccessMs))
@@ -157,7 +167,12 @@ fun DashboardScreen(
                     Text("Retry failed")
                 }
             }
-            NavigationRow("Backup queue", "${state.queue.size} items, progress and controls", Icons.AutoMirrored.Filled.ListAlt, navigation.queue)
+            val skippedCount = state.skipped.count { it.status.isSkipped }
+            val skippedText = if (skippedCount == 0) "" else ", $skippedCount skipped"
+            NavigationRow(
+                "Backup queue", Formats.counted(state.queue.size, "item") + skippedText, Icons.AutoMirrored.Filled.ListAlt,
+                navigation.queue,
+            )
             NavigationRow("Backup history", "What happened and when", Icons.Default.History, navigation.history)
             NavigationRow("Restore", "Browse, download and export your backup", Icons.Default.CloudDownload, navigation.restore)
             NavigationRow("Network and storage", state.policy, Icons.Default.Wifi, navigation.networkSettings)
@@ -212,6 +227,9 @@ private fun SetupStepRow(title: String, done: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** What the backup queue screen lists. Skipped files aren't failures, so they're listed apart. */
+enum class QueueFilter(val label: String) { QUEUE("Queue"), SKIPPED("Skipped: size limit"), ATTENTION("Needs attention") }
+
 @Composable
 fun QueueScreen(
     state: BackupUiState,
@@ -220,10 +238,12 @@ fun QueueScreen(
     onResume: (String) -> Unit,
     onRemove: (String) -> Unit,
     onMessageShown: () -> Unit,
+    onReevaluate: () -> Unit,
     onBack: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     MessageEffect(state.message, snackbar, onMessageShown)
+    var filter by rememberSaveable { mutableStateOf(QueueFilter.QUEUE) }
     ScreenScaffold(
         "Backup queue", onBack, snackbar,
         actions = {
@@ -231,33 +251,120 @@ fun QueueScreen(
                 Text(if (state.paused) "Resume all" else "Pause all")
             }
         },
+        showSettings = true,
     ) { padding ->
-        if (state.queue.isEmpty()) {
-            Box(Modifier.padding(padding)) {
-                EmptyState(Icons.Default.CloudDone, "The queue is empty", "Items waiting to be backed up appear here.")
-            }
-            return@ScreenScaffold
-        }
-        LazyColumn(Modifier.fillMaxSize().padding(padding).testTag("queue-list")) {
-            item {
-                val total = state.queue.sumOf { it.bytesTotal }.coerceAtLeast(1)
-                val done = state.queue.sumOf { it.bytesDone }
-                Column(Modifier.padding(16.dp)) {
-                    Text(
-                        "${state.queue.size} items, ${Formats.bytes(done)} of ${Formats.bytes(total)} uploaded in this queue",
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                QueueFilter.entries.forEach { option ->
+                    val count = when (option) {
+                        QueueFilter.QUEUE -> state.queue.size
+                        QueueFilter.SKIPPED -> state.sizeLimitList.size
+                        QueueFilter.ATTENTION -> state.needsAttention.size
+                    }
+                    FilterChip(
+                        selected = filter == option,
+                        onClick = { filter = option },
+                        label = { Text("${option.label} ($count)") },
+                        modifier = Modifier.testTag("queue-filter-${option.name}"),
                     )
-                    LinearProgressIndicator(
-                        progress = { done / total.toFloat() },
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                            .semantics { contentDescription = "Total progress ${done * 100 / total} percent" },
-                    )
-                    if (state.paused) Text("All uploads are paused.", Modifier.padding(top = 8.dp))
                 }
             }
-            items(state.queue, key = { it.mediaKey }) { item ->
-                QueueRow(item, onPause, onResume, onRemove)
-                HorizontalDivider()
+            when (filter) {
+                QueueFilter.QUEUE -> QueueList(state, onPause, onResume, onRemove)
+                QueueFilter.SKIPPED -> SkippedList(
+                    state.sizeLimitList, "No files are over the size limit", "queue-skipped-list", onReevaluate,
+                ) { item -> overLimitText(item, state.sizeLimitBytes) }
+
+                QueueFilter.ATTENTION -> SkippedList(
+                    state.needsAttention, "Nothing needs attention", "queue-attention-list", onReevaluate,
+                ) {
+                    "Its size can't be determined, so it isn't uploaded. Open it in a gallery app to check that the " +
+                        "file is intact, then re-evaluate."
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun QueueList(
+    state: BackupUiState,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onRemove: (String) -> Unit,
+) {
+    if (state.queue.isEmpty()) {
+        EmptyState(Icons.Default.CloudDone, "The queue is empty", "Items waiting to be backed up appear here.")
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag("queue-list")) {
+        item {
+            val total = state.queue.sumOf { it.bytesTotal }.coerceAtLeast(1)
+            val done = state.queue.sumOf { it.bytesDone }
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    "${Formats.counted(state.queue.size, "item")}, ${Formats.bytes(done)} of ${Formats.bytes(total)} " +
+                        "uploaded in this queue",
+                )
+                LinearProgressIndicator(
+                    progress = { done / total.toFloat() },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                        .semantics { contentDescription = "Total progress ${done * 100 / total} percent" },
+                )
+                if (state.paused) Text("All uploads are paused.", Modifier.padding(top = 8.dp))
+            }
+        }
+        items(state.queue, key = { it.mediaKey }) { item ->
+            QueueRow(item, onPause, onResume, onRemove)
+            HorizontalDivider()
+        }
+    }
+}
+
+/** The size of a skipped file next to the current limit. */
+fun overLimitText(item: LocalMediaEntity, limitBytes: Long): String {
+    if (limitBytes == BackupSizeLimit.NO_LIMIT || item.sizeBytes <= limitBytes) {
+        return "${BackupSizeLimit.describe(item.sizeBytes)}. It fits the current limit: re-evaluate to queue it."
+    }
+    val (size, limit) = BackupSizeLimit.compare(item.sizeBytes, limitBytes)
+    return "$size, over the $limit backup size limit"
+}
+
+@Composable
+private fun SkippedList(
+    items: List<LocalMediaEntity>,
+    emptyTitle: String,
+    tag: String,
+    onReevaluate: () -> Unit,
+    reason: (LocalMediaEntity) -> String,
+) {
+    if (items.isEmpty()) {
+        EmptyState(Icons.Default.CloudDone, emptyTitle, "Files left out of backup because of their size appear here.")
+        return
+    }
+    LazyColumn(Modifier.fillMaxSize().testTag(tag)) {
+        item {
+            OutlinedButton(
+                onClick = onReevaluate,
+                modifier = Modifier.fillMaxWidth().padding(16.dp).testTag("queue-reevaluate"),
+            ) { Text("Re-evaluate skipped files") }
+        }
+        items(items, key = { it.mediaKey }) { item ->
+            ListItem(
+                modifier = Modifier.testTag("skipped-${item.mediaKey}"),
+                leadingContent = {
+                    AsyncImage(
+                        item.uri, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)),
+                    )
+                },
+                headlineContent = { Text(item.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                supportingContent = { Text("${ErrorText.status(item.status)}\n${reason(item)}") },
+            )
+            HorizontalDivider()
         }
     }
 }
@@ -317,13 +424,18 @@ private fun title(type: EventType): String = when (type) {
     EventType.RESTORE_COMPLETED -> "Item restored"
     EventType.RESTORE_FAILED -> "Restore failed"
     EventType.EXPORTED -> "Exported to gallery"
-    EventType.CATALOG_REBUILT -> "Index rebuilt from Telegram"
+    EventType.CATALOG_REBUILT -> "Index loaded from Telegram"
     EventType.VERIFICATION_FAILED -> "Verification failed, will upload again"
+    EventType.ITEM_SKIPPED_SIZE -> "Skipped: exceeds backup size limit"
+    EventType.SYNC_COMPLETED -> "Backup loaded from Telegram"
+    EventType.RECOVERY_COMPLETED -> "Recovery scan finished"
+    EventType.RECOVERY_CANCELLED -> "Recovery scan cancelled"
+    EventType.STALE_ENTRY_REMOVED -> "Unrecoverable entry removed"
 }
 
 @Composable
 fun HistoryScreen(events: List<BackupEventEntity>?, onBack: () -> Unit) {
-    ScreenScaffold("Backup history", onBack) { padding ->
+    ScreenScaffold("Backup history", onBack, showSettings = true) { padding ->
         when {
             events == null -> SkeletonGrid(Modifier.padding(padding))
             events.isEmpty() -> Box(Modifier.padding(padding)) {

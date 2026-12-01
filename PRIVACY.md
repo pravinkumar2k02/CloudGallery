@@ -1,15 +1,18 @@
 # Privacy
 
-Private Telegram Gallery is an independent app. It is not made or endorsed by Telegram or
+Cloud Gallery is an independent app (1.0.0 was called Private Telegram Gallery). It is not made or endorsed by Telegram or
 Google. There is no developer server: the app talks only to Telegram, using your own account.
 
 ## What stays on your phone
 
 * Your original photos and videos. Backup never changes or deletes them.
-* Thumbnails and previews. They're held in memory. Items you restore are kept, decrypted, in
-  the app's private storage until you clear them.
-* Face data. Face images are never saved. The numeric face measurements, group names and your
-  corrections are kept in an encrypted database.
+* Thumbnails of files on the phone are held in memory. Thumbnails of backed-up items that
+  aren't on the phone are decrypted from your backup into the app's private cache.
+* Items you open or restore are kept, decrypted, in the app's private cache for up to 24
+  hours, or until you clear them. Android may delete cache files sooner.
+* Face data, from still photos only; videos are never analysed. Face images are never saved.
+  The numeric face measurements, group names and your corrections are kept in an encrypted
+  database. Updating from 1.0.0 deletes the face data it took from videos.
 * The local index of your library, backup history and settings.
 * Encryption keys, sealed by Android's secure key storage.
 * Your Telegram session.
@@ -19,7 +22,8 @@ Google. There is no developer server: the app talks only to Telegram, using your
 
 * **Encrypted** photo and video files, and an **encrypted** index of your backup.
   Inside the encryption: the file itself (including any location data in it), its name,
-  folder, album, dates and size, and, if you allow it, the names you gave people.
+  folder, album, dates and size, a small preview thumbnail, and, if you allow it, the names
+  you gave people. Message captions are fixed labels that say nothing about your files.
 * Telegram **can** see: that your account stored these files, their approximate sizes and
   upload times, random identifiers, whether each part belongs to a photo or a video, and
   technical settings used to protect your passphrase (not the passphrase).
@@ -45,8 +49,9 @@ Telegram's own privacy policy applies to your Telegram account.
 
 ## Your controls
 
-* **Choose what is backed up:** all albums or chosen ones, exclude individual items, or use
-  manual backup only. Cloud backup is off until you set up encryption.
+* **Choose what is backed up:** all albums or chosen ones, exclude individual items, set a
+  maximum file size, or use manual backup only. Cloud backup is off until you set up
+  encryption.
 * **Choose when:** Wi-Fi only is the default. Roaming is off. Mobile data needs your
   confirmation, and you can set per-item and daily limits.
 * **Face grouping** is off until you read the notice and turn it on. Name, merge, split,

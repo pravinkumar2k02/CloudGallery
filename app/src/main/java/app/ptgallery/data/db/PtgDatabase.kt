@@ -5,11 +5,9 @@ import androidx.room.Database
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    version = 2,
+    version = 3,
     exportSchema = true,
     entities = [
         LocalMediaEntity::class,
@@ -22,22 +20,32 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FaceEmbeddingEntity::class,
         MediaFaceCrossRef::class,
         FaceRejectionEntity::class,
+        FaceReclusterEntity::class,
         BackupEventEntity::class,
         RestoreJobEntity::class,
         TombstoneEntity::class,
         RestoredPersonEntity::class,
+        BackupAlbumEntity::class,
+        BackupAlbumMediaCrossRef::class,
+        RemoteTaskEntity::class,
+        RemoteInventoryEntity::class,
+        RecoveryItemEntity::class,
+        PreviewJobEntity::class,
     ],
 )
 abstract class PtgDatabase : RoomDatabase() {
     abstract fun localMedia(): LocalMediaDao
     abstract fun albums(): AlbumDao
     abstract fun backup(): BackupDao
+    abstract fun backupAlbums(): BackupAlbumDao
     abstract fun queue(): QueueDao
     abstract fun faces(): FaceDao
     abstract fun events(): EventDao
     abstract fun restore(): RestoreDao
     abstract fun tombstones(): TombstoneDao
     abstract fun restoredPeople(): RestoredPersonDao
+    abstract fun remoteTasks(): RemoteTaskDao
+    abstract fun previews(): PreviewDao
 
     companion object {
         const val FILE_NAME = "ptg.db"
@@ -51,25 +59,7 @@ interface TombstoneDao {
 
     @Query("SELECT * FROM tombstones")
     suspend fun all(): List<TombstoneEntity>
-}
 
-/**
- * Every schema change needs an entry here and an exported schema in app/schemas.
- * Destructive migration is intentionally never enabled.
- */
-object Migrations {
-    val V1_V2 = object : Migration(1, 2) {
-        override fun migrate(db: SupportSQLiteDatabase) {
-            db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `tombstones` (`objectId` TEXT NOT NULL, `deletedAtMs` INTEGER NOT NULL, " +
-                    "PRIMARY KEY(`objectId`))",
-            )
-            db.execSQL(
-                "CREATE TABLE IF NOT EXISTS `restored_people` (`name` TEXT NOT NULL, `objectId` TEXT NOT NULL, " +
-                    "PRIMARY KEY(`name`, `objectId`))",
-            )
-        }
-    }
-
-    val ALL: Array<Migration> = arrayOf(V1_V2)
+    @Query("SELECT COUNT(*) FROM tombstones WHERE objectId = :objectId")
+    suspend fun count(objectId: String): Int
 }

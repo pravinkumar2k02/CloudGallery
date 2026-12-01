@@ -5,6 +5,8 @@ import app.ptgallery.common.error.AppError
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.error.Outcome
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
+import app.ptgallery.common.model.RemoteAvailability
 import app.ptgallery.common.telegram.RemoteNaming
 import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.data.db.BackupObjectEntity
@@ -13,7 +15,9 @@ import app.ptgallery.data.db.ObjectState
 import app.ptgallery.data.db.PartState
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.db.TombstoneEntity
+import app.ptgallery.data.network.NetworkLeases
 import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.preview.ThumbnailStore
 import java.io.File
 
 /** Deleting backups, cleaning up leftovers and spot-checking what Telegram still holds. */
@@ -24,13 +28,18 @@ class BackupMaintenance(
     private val settings: SettingsStore,
     private val outgoingDirectory: File,
     private val clock: () -> Long,
+    private val thumbnails: ThumbnailStore,
+    private val leases: NetworkLeases,
 ) {
     /**
      * Deletes the Telegram copies (all versions) behind the given objects. Device originals
      * are never touched. Affected items are marked REMOTE_DELETED, which automatic backup
      * leaves alone, so they are not silently uploaded again.
      */
-    suspend fun deleteFromBackup(objectIds: Collection<String>): Outcome<Int> {
+    suspend fun deleteFromBackup(objectIds: Collection<String>): Outcome<Int> =
+        leases.hold(allowOnce = true) { deleteVersions(objectIds) }
+
+    private suspend fun deleteVersions(objectIds: Collection<String>): Outcome<Int> {
         val doomed = LinkedHashMap<String, BackupObjectEntity>()
         val pending = ArrayDeque(objectIds)
         while (pending.isNotEmpty()) {
@@ -52,25 +61,67 @@ class BackupMaintenance(
         val now = clock()
         database.withTransaction {
             database.tombstones().upsert(doomed.keys.map { TombstoneEntity(it, now) })
-            database.localMedia().snapshot().filter { it.backupObjectId in doomed.keys }.forEach { item ->
-                database.queue().delete(item.mediaKey)
-                database.localMedia().setBackupState(item.mediaKey, BackupStatus.REMOTE_DELETED, null)
-            }
-            doomed.keys.forEach {
-                database.restore().delete(it)
-                database.backup().deleteObject(it)
-            }
+            forgetLocked(doomed.keys, BackupStatus.REMOTE_DELETED)
         }
+        doomed.keys.forEach(thumbnails::delete)
         settings.update { it.copy(catalogDirty = true) }
         doomed.keys.forEach { repository.record(EventType.BACKUP_DELETED, it) }
         return Outcome.Success(doomed.size)
     }
 
     /**
+     * Removes one entry that can't be recovered from either side, only after the user confirms.
+     * Just its own leftover messages are deleted; other versions and albums are untouched. An
+     * entry Telegram can still provide is refused.
+     */
+    suspend fun removeStaleEntry(objectId: String): Outcome<Unit> =
+        leases.hold(allowOnce = true) { removeEntry(objectId) }
+
+    private suspend fun removeEntry(objectId: String): Outcome<Unit> {
+        val entity = database.backup().getObject(objectId) ?: return Outcome.Success(Unit)
+        if (entity.remoteAvailability.isUsable) return Outcome.Failure(AppError.Unexpected("entry_usable"))
+        val parts = database.backup().parts(objectId).filter { it.messageId != 0L && it.state != PartState.MISSING }
+        for ((chatId, inChat) in parts.groupBy { it.chatId }) {
+            val result = gateway.delete(chatId, inChat.map { it.messageId })
+            if (result is Outcome.Failure) return result
+        }
+        database.withTransaction {
+            database.tombstones().upsert(listOf(TombstoneEntity(objectId, clock())))
+            forgetLocked(setOf(objectId), BackupStatus.DISCOVERED)
+        }
+        thumbnails.delete(objectId)
+        settings.update { it.copy(catalogDirty = true) }
+        repository.record(EventType.STALE_ENTRY_REMOVED, objectId)
+        return Outcome.Success(Unit)
+    }
+
+    /** Drops database records of backups that were just removed. Runs inside a transaction. */
+    private suspend fun forgetLocked(objectIds: Set<String>, localStatus: BackupStatus) {
+        val media = database.localMedia()
+        for (item in media.snapshot().filter { it.backupObjectId in objectIds }) {
+            database.queue().delete(item.mediaKey)
+            if (item.availability == LocalAvailability.DELETED) {
+                // The row only remembered the backup of a file that's gone.
+                media.delete(listOf(item.mediaKey))
+            } else {
+                media.setBackupState(item.mediaKey, localStatus, null)
+            }
+        }
+        objectIds.forEach {
+            database.restore().delete(it)
+            database.previews().delete(it)
+            database.backup().deleteObject(it)
+        }
+    }
+
+    /**
      * Removes every message this app created in the destination chats, including catalogs.
      * Irreversible: afterwards nothing can be restored.
      */
-    suspend fun deleteAllRemoteBackups(onProgress: suspend (Int) -> Unit = {}): Outcome<Int> {
+    suspend fun deleteAllRemoteBackups(onProgress: suspend (Int) -> Unit = {}): Outcome<Int> =
+        leases.hold(allowOnce = true) { deleteEverything(onProgress) }
+
+    private suspend fun deleteEverything(onProgress: suspend (Int) -> Unit): Outcome<Int> {
         val chats = LinkedHashSet<Long>()
         settings.current().destinationChatId.takeIf { it != 0L }?.let(chats::add)
         database.backup().allParts().forEach { chats += it.chatId }
@@ -102,15 +153,28 @@ class BackupMaintenance(
         }
         database.withTransaction {
             val backup = database.backup()
-            (ObjectState.entries.flatMap { backup.objectsInState(it) }).forEach { backup.deleteObject(it.objectId) }
+            backup.allObjects().forEach {
+                database.restore().delete(it.objectId)
+                backup.deleteObject(it.objectId)
+            }
             backup.clearCatalogs()
+            database.backupAlbums().clear()
+            database.previews().clear()
+            database.remoteTasks().clear()
+            database.remoteTasks().deleteOrphanedInventory()
+            database.remoteTasks().deleteOrphanedResults()
             database.restoredPeople().clear()
             database.queue().clear()
-            database.localMedia().snapshot().filter { it.status != BackupStatus.DISCOVERED }.forEach {
-                val next = if (it.backupObjectId != null) BackupStatus.REMOTE_DELETED else BackupStatus.DISCOVERED
-                database.localMedia().setBackupState(it.mediaKey, next, null)
+            database.localMedia().snapshot().forEach {
+                if (it.availability == LocalAvailability.DELETED) {
+                    database.localMedia().delete(listOf(it.mediaKey))
+                } else if (it.status != BackupStatus.DISCOVERED) {
+                    val next = if (it.backupObjectId != null) BackupStatus.REMOTE_DELETED else BackupStatus.DISCOVERED
+                    database.localMedia().setBackupState(it.mediaKey, next, null)
+                }
             }
         }
+        thumbnails.clear()
         settings.update { it.copy(catalogDirty = false, lastSuccessfulBackupMs = 0, initialBackupDone = false) }
         repository.record(EventType.BACKUP_DELETED, code = "ALL")
         return Outcome.Success(deleted)
@@ -137,26 +201,42 @@ class BackupMaintenance(
                 age > maxFileAgeMs || (file.name !in needed && age > MIN_FILE_AGE_MS)
             }
             .forEach { it.delete() }
+        thumbnails.retainOnly(database.backup().allObjects().mapTo(HashSet()) { it.objectId })
+        database.remoteTasks().deleteOrphanedInventory()
+        database.remoteTasks().deleteOrphanedResults()
     }
 
     /** Lightweight check that recently completed uploads are still present and the same size. */
     suspend fun verifyRecent(limit: Int = 25): Int {
         var missing = 0
-        val recent = database.backup().completeObjects().sortedByDescending { it.completedAtMs ?: 0 }.take(limit)
+        val recent = database.backup().completeObjects().filter { it.remoteAvailability.isUsable }
+            .sortedByDescending { it.completedAtMs ?: 0 }.take(limit)
         for (entity in recent) {
+            var intact = true
             for (part in database.backup().parts(entity.objectId)) {
                 val result = gateway.getDocument(part.chatId, part.messageId)
                 if (result is Outcome.Failure) {
-                    if (result.error == AppError.RemoteMessageDeleted) onRemoteDeleted(part.chatId, part.messageId)
-                    else throw AppException(result.error)
-                    continue
+                    if (result.error != AppError.RemoteMessageDeleted) throw AppException(result.error)
+                    onRemoteDeleted(part.chatId, part.messageId)
+                    intact = false
+                    missing++
+                    break
                 }
                 val document = (result as Outcome.Success).value
-                if (document == null || document.sizeBytes != part.ciphertextSize) {
+                if (document == null) {
                     onRemoteDeleted(part.chatId, part.messageId)
+                    intact = false
                     missing++
+                    break
+                }
+                if (document.sizeBytes != part.ciphertextSize) {
+                    repository.setRemoteAvailability(entity.objectId, RemoteAvailability.CORRUPTED)
+                    intact = false
+                    missing++
+                    break
                 }
             }
+            if (intact) repository.setRemoteAvailability(entity.objectId, RemoteAvailability.AVAILABLE)
         }
         return missing
     }
@@ -165,15 +245,8 @@ class BackupMaintenance(
         val part = database.backup().partByMessage(chatId, messageId) ?: return
         val entity = database.backup().getObject(part.objectId) ?: return
         if (entity.state != ObjectState.COMPLETE) return
-        database.withTransaction {
-            database.backup().setPartState(part.objectId, part.partIndex, PartState.MISSING)
-            database.backup().setObjectState(part.objectId, ObjectState.REMOTE_MISSING, entity.completedAtMs)
-            database.localMedia().snapshot().filter { it.backupObjectId == part.objectId }.forEach {
-                database.localMedia().setBackupState(it.mediaKey, BackupStatus.REMOTE_DELETED, null)
-            }
-        }
-        settings.update { it.copy(catalogDirty = true) }
-        repository.record(EventType.REMOTE_MISSING, part.objectId)
+        database.backup().setPartState(part.objectId, part.partIndex, PartState.MISSING)
+        repository.setRemoteAvailability(part.objectId, RemoteAvailability.MISSING)
     }
 
     private companion object {

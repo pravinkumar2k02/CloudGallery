@@ -1,6 +1,7 @@
 package app.ptgallery.backup
 
 import android.annotation.SuppressLint
+import app.ptgallery.common.backup.BackupSizeLimit
 import app.ptgallery.common.backup.ChangeStamp
 import app.ptgallery.common.backup.ContentFingerprint
 import app.ptgallery.common.backup.DuplicateDecision
@@ -8,6 +9,7 @@ import app.ptgallery.common.backup.DuplicateDetector
 import app.ptgallery.common.backup.PartPlanner
 import app.ptgallery.common.backup.RetryDecision
 import app.ptgallery.common.backup.RetryPolicy
+import app.ptgallery.common.backup.SizeEligibility
 import app.ptgallery.common.error.AppError
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.error.Outcome
@@ -16,6 +18,7 @@ import app.ptgallery.common.io.StreamFingerprint
 import app.ptgallery.common.io.hexToBytes
 import app.ptgallery.common.io.toHex
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.common.model.WaitReason
 import app.ptgallery.common.telegram.RemoteDocument
@@ -26,11 +29,11 @@ import app.ptgallery.common.telegram.UploadRequest
 import app.ptgallery.crypto.ContainerCategory
 import app.ptgallery.crypto.ContainerType
 import app.ptgallery.crypto.ContainerWriter
+import app.ptgallery.crypto.EmbeddedPreview
 import app.ptgallery.crypto.PartSpec
 import app.ptgallery.crypto.PtgFormat
 import app.ptgallery.crypto.RandomSource
 import app.ptgallery.crypto.SecureRandomSource
-import app.ptgallery.data.db.Availability
 import app.ptgallery.data.db.BackupObjectEntity
 import app.ptgallery.data.db.EventType
 import app.ptgallery.data.db.LocalMediaEntity
@@ -46,6 +49,8 @@ import app.ptgallery.data.security.ActiveVault
 import app.ptgallery.data.security.VaultProvider
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.preview.ThumbnailMaker
+import app.ptgallery.preview.ThumbnailStore
 import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
@@ -101,6 +106,8 @@ class BackupEngine(
     private val outgoingDirectory: File,
     private val io: CoroutineDispatcher,
     private val clock: () -> Long,
+    private val thumbnails: ThumbnailStore,
+    private val thumbnailMaker: ThumbnailMaker,
     private val retryPolicy: RetryPolicy = RetryPolicy(),
     private val config: EngineConfig = EngineConfig(),
     private val random: RandomSource = SecureRandomSource,
@@ -342,7 +349,12 @@ class BackupEngine(
             database.queue().delete(key)
             return ItemOutcome.Settled
         }
-        if (item.availability != Availability.AVAILABLE) return ItemOutcome.Failed(AppError.MediaRemoved)
+        if (item.availability != LocalAvailability.AVAILABLE) return ItemOutcome.Failed(AppError.MediaRemoved)
+        // A size that couldn't be determined is never uploaded without the user knowing.
+        if (item.sizeBytes <= 0) {
+            repository.skipForSize(key, SizeEligibility.UNKNOWN_SIZE)
+            return ItemOutcome.Settled
+        }
         supervisor.blockingReason(settings.current(), entry.userInitiated, item.sizeBytes, 0)
             ?.let { return ItemOutcome.Blocked(it) }
         if (!repository.transition(key, BackupStatus.ENCRYPTING)) return ItemOutcome.Withdrawn
@@ -351,6 +363,11 @@ class BackupEngine(
             is Plan.AlreadyStored -> {
                 repository.markBackedUp(key, plan.objectId)
                 repository.record(EventType.ITEM_LINKED, plan.objectId)
+                return ItemOutcome.Settled
+            }
+
+            is Plan.Skip -> {
+                repository.skipForSize(key, plan.eligibility)
                 return ItemOutcome.Settled
             }
 
@@ -364,6 +381,17 @@ class BackupEngine(
     private sealed interface Plan {
         data class AlreadyStored(val objectId: String) : Plan
         data class Upload(val target: BackupObjectEntity) : Plan
+
+        /** Not allowed by the size limit as it stands now, checked just before encryption. */
+        data class Skip(val eligibility: SizeEligibility) : Plan
+    }
+
+    private suspend fun sizeAllows(sizeBytes: Long): SizeEligibility =
+        BackupSizeLimit.evaluate(sizeBytes, settings.current().maxBackupFileBytes)
+
+    private suspend fun uploadIfAllowed(target: BackupObjectEntity): Plan {
+        val eligibility = sizeAllows(target.plaintextSize)
+        return if (eligibility == SizeEligibility.ELIGIBLE) Plan.Upload(target) else Plan.Skip(eligibility)
     }
 
     /** Decides what, if anything, must be uploaded, reusing a half-finished object when safe. */
@@ -377,7 +405,7 @@ class BackupEngine(
             pending = null
         }
         if (pending != null && item.fingerprintStamp == stamp.encode() && item.contentSha256 == pending.plaintextSha256) {
-            return Plan.Upload(pending)
+            return uploadIfAllowed(pending)
         }
 
         val partSize = pending?.partPlaintextSize ?: planPartSize(settings.current())
@@ -387,23 +415,31 @@ class BackupEngine(
         database.localMedia().setFingerprint(item.mediaKey, print.sha256, stamp.encode())
 
         if (pending != null) {
-            if (pending.plaintextSha256 == print.sha256) return Plan.Upload(pending)
+            if (pending.plaintextSha256 == print.sha256) return uploadIfAllowed(pending)
             abandon(pending)
         }
         val content = ContentFingerprint(print.sizeBytes, print.sha256)
-        val own = item.backupObjectId?.let { backup.getObject(it) }
+        val latest = item.backupObjectId?.let { backup.getObject(it) }
             ?.takeIf { it.state == ObjectState.COMPLETE && it.vaultId == vaultId }
+        // A backup that Telegram no longer holds doesn't count as an existing copy.
+        val own = latest?.takeIf { it.remoteAvailability.isUsable }
         val same = backup.findCompleteByHash(print.sha256, vaultId)
         return when (val decision = DuplicateDetector.decide(content, own?.known(), same?.known())) {
+            // Linking to a stored copy uploads nothing, so the size limit doesn't apply.
             DuplicateDecision.Unchanged -> Plan.AlreadyStored(own!!.objectId)
             is DuplicateDecision.LinkExisting -> Plan.AlreadyStored(decision.objectId)
             is DuplicateDecision.UploadNew -> {
+                val eligibility = sizeAllows(print.sizeBytes)
+                if (eligibility != SizeEligibility.ELIGIBLE) return Plan.Skip(eligibility)
+                // A replacement for a lost backup continues its version history.
+                val replaced = latest?.takeIf { own == null }
+                val albumId = repository.albumIdFor(item)
                 val created = BackupObjectEntity(
                     objectId = random.nextBytes(PtgFormat.ID_BYTES).toHex(),
                     vaultId = vaultId,
                     mediaKey = item.mediaKey,
-                    version = decision.version,
-                    previousObjectId = decision.previousObjectId,
+                    version = replaced?.let { it.version + 1 } ?: decision.version,
+                    previousObjectId = replaced?.objectId ?: decision.previousObjectId,
                     kind = item.kind,
                     plaintextSize = print.sizeBytes,
                     plaintextSha256 = print.sha256,
@@ -412,7 +448,7 @@ class BackupEngine(
                     partCount = PartPlanner.partCount(print.sizeBytes, partSize),
                     segmentSha256 = print.segmentSha256.joinToString(","),
                     chatId = chatId,
-                    metadataJson = item.toMetadata(redacted).toJson(),
+                    metadataJson = item.toMetadata(redacted, albumId).toJson(),
                     state = ObjectState.PENDING,
                     createdAtMs = clock(),
                     completedAtMs = null,
@@ -592,7 +628,9 @@ class BackupEngine(
             partPlaintextSize = target.partPlaintextSize,
             chunkSize = target.chunkSize,
         )
-        val metadata = target.toCatalogObject(emptyList()).encodeForPart()
+        // The first part carries an encrypted thumbnail, so a preview needs only its first bytes.
+        val preview = if (index == 0) embeddedPreview(item, target.objectId) else null
+        val metadata = target.toCatalogObject(emptyList()).copy(preview = preview).encodeForPart()
         var complete = false
         try {
             val written = media.open(item.uri, item.origin, spec.partOffset).use { opened ->
@@ -623,6 +661,14 @@ class BackupEngine(
             // Nothing partial survives cancellation or failure.
             if (!complete) file.delete()
         }
+    }
+
+    /** Best effort: a backup without a thumbnail is still complete and restorable. */
+    private suspend fun embeddedPreview(item: LocalMediaEntity, objectId: String): EmbeddedPreview? {
+        val thumbnail = thumbnailMaker.fromMedia(item.uri, item.kind, item.mimeType) ?: return null
+        if (thumbnail.jpeg.size > EmbeddedPreview.MAX_JPEG_BYTES || !EmbeddedPreview.isJpeg(thumbnail.jpeg)) return null
+        thumbnails.put(objectId, thumbnail.jpeg)
+        return EmbeddedPreview.of(thumbnail.jpeg, thumbnail.width, thumbnail.height)
     }
 
     private suspend fun verifyAndComplete(key: String, target: BackupObjectEntity): ItemOutcome {

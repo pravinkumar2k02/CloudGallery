@@ -155,7 +155,7 @@ class PlatformPolicyTest {
     @Test fun `exports only go to folders android allows and cannot traverse`() {
         assertEquals("DCIM/Camera/", MediaStoreExporter.allowedFolder(MediaKind.PHOTO, "DCIM/Camera/"))
         assertEquals("Movies/Trips/", MediaStoreExporter.allowedFolder(MediaKind.VIDEO, "Movies/Trips"))
-        val fallback = "Pictures/PrivateTelegramGallery/"
+        val fallback = "Pictures/CloudGallery/"
         for (path in listOf("", "Android/data/x/", "DCIM/../../etc", "Movies/clips", "WhatsApp/Media/")) {
             assertEquals(path, fallback, MediaStoreExporter.allowedFolder(MediaKind.PHOTO, path))
         }

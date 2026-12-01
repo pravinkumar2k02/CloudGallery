@@ -1,267 +1,138 @@
 package app.ptgallery.ui.restore
 
 import androidx.lifecycle.SavedStateHandle
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import app.ptgallery.backup.BackupMaintenance
-import app.ptgallery.backup.metadata
-import app.ptgallery.backup.work.BackupScheduler
-import app.ptgallery.common.error.AppError
-import app.ptgallery.common.error.AppException
-import app.ptgallery.common.error.Outcome
-import app.ptgallery.common.model.MediaKind
 import app.ptgallery.common.telegram.TelegramAuthState
 import app.ptgallery.common.telegram.TelegramGateway
-import app.ptgallery.crypto.RecoveryKey
 import app.ptgallery.crypto.RecoverySecret
+import app.ptgallery.data.db.BackupAlbumSummary
 import app.ptgallery.data.db.PtgDatabase
-import app.ptgallery.data.db.RestoreJobEntity
-import app.ptgallery.data.db.RestoreStatus
-import app.ptgallery.data.settings.DuplicatePolicy
-import app.ptgallery.data.settings.SettingsStore
-import app.ptgallery.restore.ExportResult
-import app.ptgallery.restore.RemoteCatalogService
-import app.ptgallery.restore.RestoreEngine
-import app.ptgallery.ui.common.ErrorText
-import app.ptgallery.ui.common.Formats
+import app.ptgallery.data.db.RemoteTaskEntity
+import app.ptgallery.data.db.RemoteTaskKind
+import app.ptgallery.data.db.RestoredPersonEntity
+import app.ptgallery.sync.ConnectionNeed
+import app.ptgallery.sync.RemoteTaskStarter
+import app.ptgallery.sync.SyncEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-
-data class RestoreItem(
-    val objectId: String,
-    val kind: MediaKind,
-    val name: String,
-    val takenAtMs: Long,
-    val sizeBytes: Long,
-    val album: String,
-    /** Thumbnail source when an identical original is still on this device. */
-    val localUri: String?,
-    val job: RestoreJobEntity?,
-) {
-    val isReady: Boolean get() = job?.previewPath != null &&
-        (job.status == RestoreStatus.READY || job.status == RestoreStatus.EXPORTED || job.status == RestoreStatus.SKIPPED_DUPLICATE)
-}
 
 data class RestoreUiState(
     val loading: Boolean = true,
     val signedIn: Boolean = false,
-    val items: List<RestoreItem> = emptyList(),
+    val items: List<BackupItem> = emptyList(),
+    val albums: List<BackupAlbumSummary> = emptyList(),
+    /** Person name to the ids of their backed-up photos, from the loaded index. */
     val people: Map<String, Set<String>> = emptyMap(),
-    val selection: Set<String> = emptySet(),
-    val busy: String? = null,
-    val error: AppError? = null,
-    val needsSecret: Boolean = false,
-    val confirmMobile: Boolean = false,
-    val removeLocationDefault: Boolean = false,
-    val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.SKIP,
-    val message: String? = null,
+    val sync: RemoteTaskEntity? = null,
+    /** A sync waiting for the user to agree to use this connection. */
+    val confirmSync: ConnectionNeed? = null,
+    val browser: BrowserUiState = BrowserUiState(),
 )
 
 @HiltViewModel
 class RestoreViewModel @Inject constructor(
-    private val saved: SavedStateHandle,
-    private val database: PtgDatabase,
-    private val catalogs: RemoteCatalogService,
-    private val engine: RestoreEngine,
-    private val maintenance: BackupMaintenance,
-    private val gateway: TelegramGateway,
-    private val settings: SettingsStore,
-    private val scheduler: BackupScheduler,
-) : ViewModel() {
+    saved: SavedStateHandle,
+    services: BrowserServices,
+    source: BackupItemSource,
+    database: PtgDatabase,
+    private val starter: RemoteTaskStarter,
+    private val syncEngine: SyncEngine,
+    gateway: TelegramGateway,
+) : BackupBrowserViewModel(saved, services) {
 
-    private data class Local(
-        val busy: String? = null,
-        val error: AppError? = null,
-        val needsSecret: Boolean = false,
-        val confirmMobile: Boolean = false,
-        val message: String? = null,
+    /** Held in memory only, so a secret never reaches saved instance state. */
+    private data class PendingSync(val need: ConnectionNeed, val resume: Boolean, val secret: RecoverySecret?)
+
+    private val pendingSync = MutableStateFlow<PendingSync?>(null)
+
+    private val items = source.observe(database.backup().observeComplete())
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
+    private data class Library(
+        val items: List<BackupItem>,
+        val albums: List<BackupAlbumSummary>,
+        val people: List<RestoredPersonEntity>,
     )
 
-    private val local = MutableStateFlow(Local())
-    private val selection = saved.getStateFlow(KEY_SELECTION, ArrayList<String>())
+    private val library = combine(
+        items, database.backupAlbums().observeSummaries(), database.restoredPeople().observe(),
+    ) { list, albums, people -> Library(list, albums, people) }
 
-    private val items = combine(
-        database.backup().observeComplete(), database.restore().observe(), database.localMedia().observeAvailable(),
-    ) { objects, jobs, media ->
-        val jobById = jobs.associateBy { it.objectId }
-        val localByObject = media.filter { it.backupObjectId != null }.associateBy { it.backupObjectId }
-        val localByHash = media.filter { it.contentSha256 != null }.associateBy { it.contentSha256 }
-        objects.map { entity ->
-            val metadata = entity.metadata()
-            RestoreItem(
-                objectId = entity.objectId,
-                kind = entity.kind,
-                name = metadata.displayName,
-                takenAtMs = metadata.dateTakenMs.takeIf { it > 0 } ?: entity.createdAtMs,
-                sizeBytes = entity.plaintextSize,
-                album = metadata.albumName.ifBlank { "Other" },
-                localUri = (localByObject[entity.objectId] ?: localByHash[entity.plaintextSha256])?.uri,
-                job = jobById[entity.objectId],
-            )
-        }.sortedByDescending { it.takenAtMs }
+    private data class Session(val signedIn: Boolean, val sync: RemoteTaskEntity?, val confirm: ConnectionNeed?)
+
+    private val session = combine(
+        gateway.authState, services.settings.settings, syncEngine.observe(), pendingSync,
+    ) { auth, current, task, waiting ->
+        val signedIn = auth is TelegramAuthState.Authorized ||
+            (auth == TelegramAuthState.Initializing && current.telegramWasAuthorized)
+        Session(signedIn, task, waiting?.need)
     }
 
-    private val people = database.restoredPeople().observe()
-
     val state: StateFlow<RestoreUiState> = combine(
-        combine(items, people) { a, b -> a to b }, local, selection,
-        combine(gateway.authState, settings.settings) { a, b -> a to b },
-    ) { (list, named), ui, selected, (auth, current) ->
-        val known = list.mapTo(HashSet()) { it.objectId }
+        library, session, browserState(items.map { list -> list.mapTo(HashSet()) { it.objectId } }),
+    ) { data, current, browser ->
         RestoreUiState(
             loading = false,
-            signedIn = auth is TelegramAuthState.Authorized ||
-                (auth == TelegramAuthState.Initializing && current.telegramWasAuthorized),
-            items = list,
-            people = named.groupBy({ it.name }, { it.objectId }).mapValues { it.value.toSet() },
-            selection = selected.filterTo(HashSet()) { it in known },
-            busy = ui.busy, error = ui.error, needsSecret = ui.needsSecret, confirmMobile = ui.confirmMobile,
-            removeLocationDefault = current.removeLocationOnExport, duplicatePolicy = current.duplicatePolicy,
-            message = ui.message,
+            signedIn = current.signedIn,
+            items = data.items,
+            albums = data.albums,
+            people = data.people.groupBy({ it.name }, { it.objectId }).mapValues { it.value.toSet() },
+            sync = current.sync,
+            confirmSync = current.confirm,
+            browser = browser,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RestoreUiState())
 
-    fun messageShown() = local.update { it.copy(message = null) }
+    /** "Load from Telegram". */
+    fun load(secretText: String) = startSync(resume = false, recoverySecretOf(secretText))
 
-    fun toggle(objectId: String) {
-        val current = selection.value
-        saved[KEY_SELECTION] = ArrayList(if (objectId in current) current - objectId else current + objectId)
-    }
-
-    fun select(ids: List<String>) {
-        saved[KEY_SELECTION] = ArrayList(ids)
-    }
-
-    fun clearSelection() = select(emptyList())
-
-    private suspend fun destinationChat(): Long {
-        gateway.start()
-        val auth = withTimeoutOrNull(45_000) { gateway.authState.first { it != TelegramAuthState.Initializing } }
-        if (auth !is TelegramAuthState.Authorized) throw AppException(AppError.TelegramAuthExpired)
-        val chosen = settings.current().destinationChatId
-        return if (chosen != 0L) chosen else gateway.savedMessages().getOrThrow().chatId
-    }
-
-    /** A single field accepts either secret; the recovery key's checksum identifies it. */
-    private fun secretFrom(text: String): RecoverySecret? = when {
-        text.isEmpty() -> null
-        else -> RecoveryKey.parse(text)?.let(RecoverySecret::Key) ?: RecoverySecret.Passphrase(text)
-    }
-
-    private fun work(label: String, block: suspend () -> String) {
-        if (local.value.busy != null) return
-        local.update { it.copy(busy = label, error = null) }
+    /** A passphrase or recovery key for a run that asked for one; its connection stays agreed. */
+    fun unlock(secretText: String) {
         viewModelScope.launch {
-            try {
-                val done = block()
-                local.update { it.copy(busy = null, needsSecret = false, message = done) }
-            } catch (e: AppException) {
-                local.update {
-                    it.copy(
-                        busy = null,
-                        error = e.error.takeIf { error -> error != AppError.VaultLocked },
-                        needsSecret = it.needsSecret || e.error == AppError.VaultLocked ||
-                            e.error == AppError.WrongRecoverySecret,
-                    )
-                }
+            starter.launch(RemoteTaskKind.SYNC, true, recoverySecretOf(secretText), allowedOnce())
+        }
+    }
+
+    fun resumeSync() = startSync(resume = true, secret = null)
+
+    fun useThisConnection() {
+        viewModelScope.launch { starter.launch(RemoteTaskKind.SYNC, true, null, allowOnce = true) }
+    }
+
+    fun cancelSync() {
+        viewModelScope.launch { starter.cancel(RemoteTaskKind.SYNC) }
+    }
+
+    private suspend fun allowedOnce() = syncEngine.current()?.allowOnce == true
+
+    private fun startSync(resume: Boolean, secret: RecoverySecret?) {
+        viewModelScope.launch {
+            val need = starter.connectionNeed()
+            if (need == ConnectionNeed.NONE) {
+                starter.launch(RemoteTaskKind.SYNC, resume, secret, allowOnce = false)
+            } else {
+                pendingSync.value = PendingSync(need, resume, secret)
             }
         }
     }
 
-    fun loadBackup(secretText: String = "") = work("Looking for your backup index…") {
-        val summary = catalogs.restoreLatest(destinationChat(), secretFrom(secretText))
-        val skipped = if (summary.corruptedSkipped > 0) {
-            " ${summary.corruptedSkipped} newer damaged index(es) were skipped."
-        } else {
-            ""
-        }
-        "Loaded ${summary.objects} items from the index of ${Formats.dateTime(summary.createdAtMs)}.$skipped"
-    }
-
-    fun recoveryScan(secretText: String = "") = work("Scanning messages. This can take a long time…") {
-        val summary = catalogs.recoveryScan(destinationChat(), secretFrom(secretText)) { done, total ->
-            local.update { it.copy(busy = "Reading backup headers: ${done + 1} of $total") }
-        }
-        "Recovered ${summary.recovered} items. Incomplete: ${summary.incomplete}, unreadable: ${summary.unreadable}."
-    }
-
-    fun restoreSelected(allowMobile: Boolean = false) {
+    fun confirmSync() {
+        val waiting = pendingSync.value ?: return
+        pendingSync.value = null
         viewModelScope.launch {
-            val ids = state.value.selection.toList().ifEmpty { selection.value }
-            if (ids.isEmpty()) return@launch
-            if (!allowMobile && engine.mobileConfirmationNeeded()) {
-                local.update { it.copy(confirmMobile = true) }
-                return@launch
-            }
-            engine.enqueue(ids)
-            scheduler.restore(allowMobile)
-            local.update { it.copy(confirmMobile = false, message = "Restoring ${ids.size} items") }
-            clearSelection()
+            starter.launch(RemoteTaskKind.SYNC, waiting.resume, waiting.secret, waiting.need == ConnectionNeed.OVERRIDE)
         }
     }
 
-    fun dismissMobileConfirmation() = local.update { it.copy(confirmMobile = false) }
-
-    fun export(ids: List<String>, removeLocation: Boolean, policy: DuplicatePolicy) {
-        viewModelScope.launch {
-            settings.update { it.copy(duplicatePolicy = policy, removeLocationOnExport = removeLocation) }
-            var exported = 0
-            var skipped = 0
-            var keptBoth = 0
-            var failure: AppError? = null
-            for (id in ids) {
-                when (val result = engine.export(id, removeLocation, policy)) {
-                    is ExportResult.Exported -> {
-                        exported++
-                        if (result.replaceImpossible) keptBoth++
-                    }
-
-                    ExportResult.SkippedDuplicate -> skipped++
-                    is ExportResult.Failed -> failure = result.error
-                }
-            }
-            val text = buildString {
-                append("Exported $exported")
-                if (skipped > 0) append(", skipped $skipped already on this device")
-                if (keptBoth > 0) append(". $keptBoth couldn't replace another app's file, so both were kept")
-                failure?.let { append(". ").append(ErrorText.message(it)) }
-            }
-            local.update { it.copy(message = text, error = failure) }
-            clearSelection()
-        }
-    }
-
-    fun deleteFromBackup(ids: List<String>) {
-        viewModelScope.launch {
-            when (val result = maintenance.deleteFromBackup(ids)) {
-                is Outcome.Success -> {
-                    scheduler.upload(userInitiated = true)
-                    local.update { it.copy(message = "Deleted ${result.value} backup versions from Telegram") }
-                    clearSelection()
-                }
-
-                is Outcome.Failure -> local.update { it.copy(error = result.error) }
-            }
-        }
-    }
-
-    fun clearPreviews() {
-        viewModelScope.launch {
-            engine.clearPreviews()
-            local.update { it.copy(message = "Decrypted previews removed") }
-        }
-    }
-
-    private companion object {
-        const val KEY_SELECTION = "restoreSelection"
+    fun dismissSync() {
+        pendingSync.value = null
     }
 }

@@ -21,6 +21,10 @@ object Formats {
         return String.format(Locale.getDefault(), if (value < 10) "%.1f %s" else "%.0f %s", value, units[unit])
     }
 
+    /** "1 item" or "3 items". */
+    fun counted(count: Int, one: String, many: String = "${one}s"): String =
+        if (count == 1) "1 $one" else "$count $many"
+
     fun duration(ms: Long): String {
         val total = ms / 1000
         val hours = total / 3600

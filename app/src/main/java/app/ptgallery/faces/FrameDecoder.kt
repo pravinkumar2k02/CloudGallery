@@ -5,28 +5,36 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.core.graphics.scale
 import androidx.core.net.toUri
 import androidx.exifinterface.media.ExifInterface
+import app.ptgallery.common.faces.FaceSourcePolicy
 import java.io.IOException
+import java.io.InputStream
 
-/** Decodes upright, memory-bounded frames for analysis. Frames are never written to disk. */
+/**
+ * Decodes still photos, upright and memory-bounded, for analysis. There is deliberately no
+ * way to decode video frames. Nothing is written to disk.
+ */
 interface FrameDecoder {
+    /** @return null for anything that isn't a decodable still image. */
     fun photo(uri: String): Bitmap?
-
-    /** Calls [onFrame] for each requested position that can be decoded, one frame in memory at a time. */
-    suspend fun videoFrames(uri: String, timesMs: List<Long>, onFrame: suspend (Long, Bitmap) -> Unit)
 }
 
 class AndroidFrameDecoder(private val context: Context) : FrameDecoder {
 
     override fun photo(uri: String): Bitmap? = try {
         val parsed = uri.toUri()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) decodeModern(parsed) else decodeLegacy(parsed)
+        // The provider's own answer is checked too, not only what the index says.
+        val type = context.contentResolver.getType(parsed)
+        when {
+            FaceSourcePolicy.isVideoUri(uri) || type == null || !FaceSourcePolicy.isStillImageType(type) -> null
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> decodeModern(parsed)
+            isAnimatedOnOldAndroid(parsed, FaceSourcePolicy.normalize(type)) -> null
+            else -> decodeLegacy(parsed)
+        }
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {
@@ -35,11 +43,13 @@ class AndroidFrameDecoder(private val context: Context) : FrameDecoder {
         null
     }
 
-    /** ImageDecoder applies EXIF orientation itself. */
+    /** ImageDecoder applies EXIF orientation itself and reports animations. */
     @RequiresApi(Build.VERSION_CODES.P)
-    private fun decodeModern(uri: Uri): Bitmap {
+    private fun decodeModern(uri: Uri): Bitmap? {
         val source = ImageDecoder.createSource(context.contentResolver, uri)
-        return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+        var animated = false
+        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            animated = info.isAnimated
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.isMutableRequired = false
             val longest = maxOf(info.size.width, info.size.height)
@@ -50,7 +60,35 @@ class AndroidFrameDecoder(private val context: Context) : FrameDecoder {
                     (info.size.height * scale).toInt().coerceAtLeast(1),
                 )
             }
-        }.let { if (it.config == Bitmap.Config.ARGB_8888) it else it.copy(Bitmap.Config.ARGB_8888, false) }
+        }
+        if (animated) {
+            bitmap.recycle()
+            return null
+        }
+        return if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
+    }
+
+    /**
+     * Android 8 can't report animations, so every GIF is left out, and a WebP is checked for
+     * the animation flag in its header.
+     */
+    private fun isAnimatedOnOldAndroid(uri: Uri, type: String): Boolean = when {
+        type == "image/gif" -> true
+        FaceSourcePolicy.mayBeAnimated(type) -> context.contentResolver.openInputStream(uri)?.use(::hasWebpAnimationFlag) ?: true
+        else -> false
+    }
+
+    private fun hasWebpAnimationFlag(input: InputStream): Boolean {
+        val header = ByteArray(WEBP_HEADER_BYTES)
+        var read = 0
+        while (read < header.size) {
+            val count = input.read(header, read, header.size - read)
+            if (count < 0) return false
+            read += count
+        }
+        val extended = String(header, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(header, 8, 8, Charsets.US_ASCII) == "WEBPVP8X"
+        return extended && header[WEBP_FLAGS_OFFSET].toInt() and WEBP_ANIMATION_BIT != 0
     }
 
     private fun decodeLegacy(uri: Uri): Bitmap? {
@@ -70,39 +108,10 @@ class AndroidFrameDecoder(private val context: Context) : FrameDecoder {
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, rotation, true)
     }
 
-    override suspend fun videoFrames(uri: String, timesMs: List<Long>, onFrame: suspend (Long, Bitmap) -> Unit) {
-        val retriever = MediaMetadataRetriever()
-        try {
-            try {
-                retriever.setDataSource(context, uri.toUri())
-            } catch (_: RuntimeException) {
-                return
-            }
-            for (time in timesMs) {
-                val frame = try {
-                    retriever.getFrameAtTime(time * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } catch (_: RuntimeException) {
-                    null
-                } ?: continue
-                val scaled = scaleDown(frame)
-                onFrame(time, scaled)
-                if (scaled !== frame) frame.recycle()
-                scaled.recycle()
-            }
-        } finally {
-            retriever.release()
-        }
-    }
-
-    private fun scaleDown(frame: Bitmap): Bitmap {
-        val longest = maxOf(frame.width, frame.height)
-        val argb = if (frame.config == Bitmap.Config.ARGB_8888) frame else frame.copy(Bitmap.Config.ARGB_8888, false)
-        if (longest <= MAX_SIDE) return argb
-        val scale = MAX_SIDE.toFloat() / longest
-        return argb.scale((argb.width * scale).toInt(), (argb.height * scale).toInt())
-    }
-
     private companion object {
         const val MAX_SIDE = 1600
+        const val WEBP_HEADER_BYTES = 21
+        const val WEBP_FLAGS_OFFSET = 20
+        const val WEBP_ANIMATION_BIT = 0x02
     }
 }

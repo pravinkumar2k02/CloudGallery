@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
@@ -39,6 +40,13 @@ class AppLaunchTest {
         listOf("albums" to "Albums", "people" to "People", "videos" to "Videos", "photos" to "Photos").forEach { (tab, title) ->
             compose.onNodeWithTag("tab-$tab").performClick()
             compose.waitUntilAtLeastOneExists(hasText(title), 15_000)
+            // Settings is on every tab, and Back returns to it.
+            compose.waitUntilAtLeastOneExists(hasTestTag("open-settings"), 15_000)
+            compose.onNodeWithTag("open-settings").performClick()
+            compose.waitUntilAtLeastOneExists(hasText("Diagnostics"), 15_000)
+            Espresso.pressBack()
+            compose.waitUntilAtLeastOneExists(hasText(title), 15_000)
+            compose.onNodeWithText("Diagnostics").assertDoesNotExist()
         }
         compose.onNodeWithTag("tab-backup").performClick()
         // The status card reads the encrypted database through the real graph.

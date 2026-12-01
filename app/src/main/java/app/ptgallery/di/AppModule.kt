@@ -23,7 +23,16 @@ import app.ptgallery.data.media.MediaStoreSource
 import app.ptgallery.data.network.AndroidDeviceConditions
 import app.ptgallery.data.network.AndroidNetworkStatus
 import app.ptgallery.data.network.DeviceConditionsProvider
+import app.ptgallery.data.network.NetworkLeases
 import app.ptgallery.data.network.NetworkStatusProvider
+import app.ptgallery.preview.AndroidThumbnailMaker
+import app.ptgallery.preview.PreviewLoader
+import app.ptgallery.preview.ThumbnailMaker
+import app.ptgallery.preview.ThumbnailStore
+import app.ptgallery.sync.PendingSecrets
+import app.ptgallery.sync.RecoveryEngine
+import app.ptgallery.sync.RemoteTaskControl
+import app.ptgallery.sync.SyncEngine
 import app.ptgallery.data.security.KeystoreCipher
 import app.ptgallery.data.security.SecretStore
 import app.ptgallery.data.security.VaultProvider
@@ -91,6 +100,10 @@ class AppDirectories(context: Context) {
     val catalogWork = File(context.noBackupFilesDir, "catalog")
     val telegramDatabase = File(context.noBackupFilesDir, "tdlib")
     val telegramFiles = File(context.cacheDir, "tdlib-files")
+
+    /** Decrypted previews and thumbnails: private cache, which Android may clear at any time. */
+    val previews = File(context.cacheDir, "previews")
+    val thumbnails = File(context.cacheDir, "thumbnails")
     val settings = File(context.filesDir, "datastore/settings.preferences_pb")
 }
 
@@ -232,10 +245,21 @@ object AppModule {
         settings: SettingsStore,
         directories: AppDirectories,
         clock: Clock,
+        thumbnails: ThumbnailStore,
+        thumbnailMaker: ThumbnailMaker,
     ) = BackupEngine(
         database, repository, gateway, vaults, media, network, supervisor, catalogSync, settings,
-        directories.outgoing, Dispatchers.IO, clock::now,
+        directories.outgoing, Dispatchers.IO, clock::now, thumbnails, thumbnailMaker,
     )
+
+    @Provides @Singleton fun networkLeases() = NetworkLeases()
+
+    @Provides @Singleton
+    fun thumbnailStore(directories: AppDirectories) = ThumbnailStore(directories.thumbnails)
+
+    @Provides @Singleton
+    fun thumbnailMaker(@ApplicationContext context: Context): ThumbnailMaker =
+        AndroidThumbnailMaker(context, Dispatchers.IO)
 
     @Provides @Singleton
     fun maintenance(
@@ -245,7 +269,11 @@ object AppModule {
         settings: SettingsStore,
         directories: AppDirectories,
         clock: Clock,
-    ) = BackupMaintenance(database, repository, gateway, settings, directories.outgoing, clock::now)
+        thumbnails: ThumbnailStore,
+        leases: NetworkLeases,
+    ) = BackupMaintenance(
+        database, repository, gateway, settings, directories.outgoing, clock::now, thumbnails, leases,
+    )
 
     @Provides @Singleton
     fun exporter(@ApplicationContext context: Context): MediaExporter = MediaStoreExporter(context)
@@ -265,10 +293,71 @@ object AppModule {
         settings: SettingsStore,
         directories: AppDirectories,
         clock: Clock,
+        leases: NetworkLeases,
     ) = RestoreEngine(
-        database, repository, gateway, vaults, network, media, exporter, stripper, settings, directories.restore,
-        Dispatchers.IO, clock::now,
+        database, repository, gateway, vaults, network, media, exporter, stripper, settings, leases,
+        directories.restore, directories.previews, Dispatchers.IO, clock::now,
     )
+
+    @Provides @Singleton
+    fun previewLoader(
+        database: PtgDatabase,
+        repository: BackupRepository,
+        gateway: TelegramGateway,
+        catalogs: RemoteCatalogService,
+        restore: RestoreEngine,
+        network: NetworkStatusProvider,
+        leases: NetworkLeases,
+        thumbnails: ThumbnailStore,
+        maker: ThumbnailMaker,
+        clock: Clock,
+    ) = PreviewLoader(
+        database, repository, gateway, catalogs, restore, network, leases, thumbnails, maker, clock::now,
+    )
+
+    @Provides @Singleton fun pendingSecrets() = PendingSecrets()
+
+    @Provides @Singleton
+    fun syncEngine(
+        database: PtgDatabase,
+        repository: BackupRepository,
+        gateway: TelegramGateway,
+        catalogs: RemoteCatalogService,
+        restore: RestoreEngine,
+        network: NetworkStatusProvider,
+        settings: SettingsStore,
+        leases: NetworkLeases,
+        secrets: PendingSecrets,
+        previews: PreviewLoader,
+        clock: Clock,
+    ) = SyncEngine(
+        database, repository, gateway, catalogs, restore, network, settings, leases, secrets, previews, clock::now,
+    )
+
+    @Provides @Singleton
+    fun recoveryEngine(
+        database: PtgDatabase,
+        repository: BackupRepository,
+        gateway: TelegramGateway,
+        catalogs: RemoteCatalogService,
+        restore: RestoreEngine,
+        network: NetworkStatusProvider,
+        settings: SettingsStore,
+        leases: NetworkLeases,
+        secrets: PendingSecrets,
+        media: MediaSource,
+        scanner: MediaScanner,
+        maintenance: BackupMaintenance,
+        thumbnails: ThumbnailStore,
+        clock: Clock,
+    ) = RecoveryEngine(
+        database, repository, gateway, catalogs, restore, network, settings, leases, secrets, media, scanner,
+        maintenance, thumbnails, clock::now,
+    )
+
+    @Provides @Singleton
+    fun remoteTaskControl(sync: Lazy<SyncEngine>, recovery: Lazy<RecoveryEngine>, scheduler: BackupScheduler) =
+        RemoteTaskControl(sync, recovery, scheduler)
 
     @Provides @Singleton
     fun frameDecoder(@ApplicationContext context: Context): FrameDecoder = AndroidFrameDecoder(context)
@@ -315,9 +404,11 @@ object AppModule {
         scanner: Lazy<MediaScanner>,
         maintenance: Lazy<BackupMaintenance>,
         restore: Lazy<RestoreEngine>,
+        leases: NetworkLeases,
+        faces: Lazy<FaceIndexer>,
     ) = AppCoordinator(
         context, scope, settings, network, media, scheduler, gateway, engine, database, repository, scanner,
-        maintenance, restore,
+        maintenance, restore, leases, faces,
     )
 
     private const val WRAPPING_KEY_ALIAS = "ptg_wrap_v1"

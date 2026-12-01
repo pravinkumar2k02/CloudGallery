@@ -11,6 +11,7 @@ import app.ptgallery.backup.BackupRepository
 import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.common.backup.NetworkDecision
 import app.ptgallery.common.backup.NetworkPolicyEvaluator
+import app.ptgallery.common.backup.NetworkSnapshot
 import app.ptgallery.common.backup.UploadContext
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.telegram.GatewayNetwork
@@ -20,9 +21,12 @@ import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.media.MediaAccess
 import app.ptgallery.data.media.MediaScanner
 import app.ptgallery.data.media.MediaSource
+import app.ptgallery.data.network.NetworkLeases
 import app.ptgallery.data.network.NetworkStatusProvider
 import app.ptgallery.data.network.toGatewayNetwork
+import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.faces.FaceIndexer
 import app.ptgallery.restore.RestoreEngine
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -55,6 +59,8 @@ class AppCoordinator(
     private val scanner: Lazy<MediaScanner>,
     private val maintenance: Lazy<BackupMaintenance>,
     private val restore: Lazy<RestoreEngine>,
+    private val leases: NetworkLeases,
+    private val faces: Lazy<FaceIndexer>,
 ) {
     private val foreground = MutableStateFlow(false)
     private val mediaChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -71,23 +77,21 @@ class AppCoordinator(
     @OptIn(FlowPreview::class)
     fun start() {
         scope.launch(failures) { restore.get().removeStalePlaintext() }
+        // Idempotent: face data from videos made by older versions is removed.
+        scope.launch(failures) { faces.get().removeNonStillFaces() }
         scope.launch(failures) {
             settings.settings.map { it.cloudBackupEnabled && it.periodicBackup }.distinctUntilChanged()
                 .collect { scheduler.setPeriodic(it) }
         }
         scope.launch(failures) { scheduler.watchForNewMedia() }
 
-        // Telegram is taken offline in the background whenever uploads are not allowed.
+        // Telegram is taken offline in the background unless uploads are allowed or work the user
+        // started (sync, recovery scan, downloads, previews) holds a network lease.
         scope.launch(failures) {
-            combine(network.changes, settings.settings, foreground, engine.get().isRunning) { snapshot, current, visible, busy ->
-                if (busy) {
-                    null
-                } else {
-                    val allowed = NetworkPolicyEvaluator.evaluate(
-                        snapshot, current.networkPolicy, UploadContext(false, 0, current.mobileUsageBytes, 0),
-                    ) is NetworkDecision.Allowed
-                    if (visible || allowed) snapshot.toGatewayNetwork() else GatewayNetwork.NONE
-                }
+            combine(
+                network.changes, settings.settings, foreground, engine.get().isRunning, leases.active,
+            ) { snapshot, current, visible, busy, held ->
+                if (busy) null else targetNetwork(snapshot, current, visible, held)
             }.distinctUntilChanged().collect { target -> target?.let { gateway.get().setNetwork(it) } }
         }
 
@@ -120,6 +124,7 @@ class AppCoordinator(
             // The fake never touches the network and remembers its own session across restarts.
             if (gateway.get().isFake || settings.current().telegramWasAuthorized) gateway.get().start()
             refreshLibrary()
+            if (database.get().previews().pendingCount() > 0) scheduler.previews()
         }
     }
 
@@ -149,5 +154,24 @@ class AppCoordinator(
         observing = true
         context.contentResolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer)
         context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+    }
+
+    companion object {
+        /**
+         * Which network the Telegram client may use: the current one while the app is on screen,
+         * while automatic uploads are allowed, or while a lease permits it; otherwise none.
+         */
+        fun targetNetwork(
+            snapshot: NetworkSnapshot,
+            current: AppSettings,
+            visible: Boolean,
+            held: List<NetworkLeases.Lease>,
+        ): GatewayNetwork {
+            val uploadsAllowed = NetworkPolicyEvaluator.evaluate(
+                snapshot, current.networkPolicy, UploadContext(false, 0, current.mobileUsageBytes, 0),
+            ) is NetworkDecision.Allowed
+            val allowed = visible || uploadsAllowed || NetworkLeases.permit(held, snapshot, current.networkPolicy)
+            return if (allowed) snapshot.toGatewayNetwork() else GatewayNetwork.NONE
+        }
     }
 }

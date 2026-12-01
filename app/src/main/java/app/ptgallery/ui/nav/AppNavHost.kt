@@ -7,13 +7,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -29,6 +32,7 @@ import app.ptgallery.ui.backup.DashboardNavigation
 import app.ptgallery.ui.backup.DashboardScreen
 import app.ptgallery.ui.backup.HistoryScreen
 import app.ptgallery.ui.backup.QueueScreen
+import app.ptgallery.ui.common.LocalOpenSettings
 import app.ptgallery.ui.encryption.EncryptionScreen
 import app.ptgallery.ui.encryption.EncryptionViewModel
 import app.ptgallery.ui.gallery.AlbumsScreen
@@ -47,10 +51,19 @@ import app.ptgallery.ui.people.FaceSettingsScreen
 import app.ptgallery.ui.people.PeopleScreen
 import app.ptgallery.ui.people.PeopleViewModel
 import app.ptgallery.ui.people.PersonScreen
-import app.ptgallery.ui.restore.PreviewScreen
+import app.ptgallery.ui.restore.RecoveryCallbacks
+import app.ptgallery.ui.restore.RecoveryScreen
+import app.ptgallery.ui.restore.RecoveryViewModel
+import app.ptgallery.ui.restore.RestoreAlbumScreen
+import app.ptgallery.ui.restore.RestoreAlbumViewModel
 import app.ptgallery.ui.restore.RestoreCallbacks
 import app.ptgallery.ui.restore.RestoreScreen
 import app.ptgallery.ui.restore.RestoreViewModel
+import app.ptgallery.ui.restore.RestoreViewerActions
+import app.ptgallery.ui.restore.RestoreViewerScreen
+import app.ptgallery.ui.restore.RestoreViewerViewModel
+import app.ptgallery.ui.restore.TaskCardActions
+import app.ptgallery.ui.restore.browserCallbacks
 import app.ptgallery.ui.settings.AboutScreen
 import app.ptgallery.ui.settings.AccountScreen
 import app.ptgallery.ui.settings.DiagnosticsScreen
@@ -91,13 +104,34 @@ object Routes {
     const val QUEUE = "queue"
     const val HISTORY = "history"
     const val RESTORE = "restore"
-    const val PREVIEW = "preview/{objectId}"
+    const val RESTORE_ALBUM = "restore/album/{${RestoreAlbumViewModel.ARGUMENT}}"
+    const val RESTORE_VIEW = "restore/view/{${RestoreViewerViewModel.ARGUMENT}}"
+    const val RECOVERY = "recovery"
 
     fun album(id: String) = "album/${Uri.encode(id)}"
     fun person(id: Long) = "person/$id"
-    fun preview(objectId: String) = "preview/$objectId"
+    fun restoreAlbum(albumId: String) = "restore/album/${Uri.encode(albumId)}"
+    fun restoreView(objectId: String) = "restore/view/${Uri.encode(objectId)}"
     fun viewer(scope: String, key: String, argument: String = "") =
         "viewer/$scope?key=${Uri.encode(key)}&arg=${Uri.encode(argument)}"
+}
+
+/**
+ * Opens Settings from anywhere: Back returns to the exact screen it was opened from, and an
+ * existing Settings screen is returned to instead of a second one being stacked.
+ */
+fun openSettings(navigation: NavHostController) {
+    if (navigation.currentDestination?.route == Routes.SETTINGS) return
+    if (!navigation.popBackStack(Routes.SETTINGS, inclusive = false)) {
+        navigation.navigate(Routes.SETTINGS) { launchSingleTop = true }
+    }
+}
+
+/** Opens [route] only from a screen that is in front, so a double tap can't open it twice. */
+fun openFrom(navigation: NavHostController, from: NavBackStackEntry, route: String) {
+    if (from.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+        navigation.navigate(route) { launchSingleTop = true }
+    }
 }
 
 /** Gives navigation access to the singleton that carries search results to the viewer. */
@@ -128,6 +162,14 @@ private fun galleryCallbacks(viewModel: GalleryViewModel, onOpen: (String) -> Un
 
 @Composable
 fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: RootUiState) {
+    val openSettings = remember(navigation) { { openSettings(navigation) } }
+    CompositionLocalProvider(LocalOpenSettings provides openSettings) {
+        AppGraph(navigation, root, rootState)
+    }
+}
+
+@Composable
+private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootState: RootUiState) {
     val back: () -> Unit = { navigation.popBackStack() }
     val go: (String) -> Unit = { navigation.navigate(it) { launchSingleTop = true } }
 
@@ -148,7 +190,7 @@ fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: Ro
             val state by viewModel.state.collectAsStateWithLifecycle()
             TimelineScreen(
                 state, galleryCallbacks(viewModel) { go(Routes.viewer("all", it)) }, viewModel::setGrouping,
-                onSearch = { go(Routes.SEARCH) }, onSettings = { go(Routes.SETTINGS) },
+                onSearch = { go(Routes.SEARCH) },
             )
         }
         composable(Routes.VIDEOS) {
@@ -213,7 +255,7 @@ fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: Ro
                     apiSetup = { go(Routes.API_SETUP) }, signIn = { go(Routes.LOGIN) },
                     encryption = { go(Routes.ENCRYPTION) }, queue = { go(Routes.QUEUE) },
                     history = { go(Routes.HISTORY) }, restore = { go(Routes.RESTORE) },
-                    networkSettings = { go(Routes.NETWORK) }, settings = { go(Routes.SETTINGS) },
+                    networkSettings = { go(Routes.NETWORK) },
                 ),
                 viewModel::backupNow, viewModel::setPaused, viewModel::retryFailed, viewModel::messageShown,
             )
@@ -223,7 +265,7 @@ fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: Ro
             val state by viewModel.state.collectAsStateWithLifecycle()
             QueueScreen(
                 state, viewModel::setPaused, viewModel::pause, viewModel::resume, viewModel::remove,
-                viewModel::messageShown, back,
+                viewModel::messageShown, viewModel::reevaluateSkipped, back,
             )
         }
         composable(Routes.HISTORY) {
@@ -231,19 +273,48 @@ fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: Ro
             val events by viewModel.history.collectAsStateWithLifecycle()
             HistoryScreen(events, back)
         }
-        composable(Routes.RESTORE) {
+        composable(Routes.RESTORE) { entry ->
             Protected {
                 val viewModel: RestoreViewModel = hiltViewModel()
                 val state by viewModel.state.collectAsStateWithLifecycle()
-                RestoreScreen(state, restoreCallbacks(viewModel, go), back)
+                val callbacks = remember(viewModel, entry) {
+                    restoreCallbacks(viewModel, { openFrom(navigation, entry, it) }, { go(Routes.LOGIN) })
+                }
+                RestoreScreen(state, callbacks, back)
             }
         }
-        composable(Routes.PREVIEW) { entry ->
+        composable(Routes.RESTORE_ALBUM) { entry ->
             Protected {
-                val viewModel: RestoreViewModel = hiltViewModel()
+                val viewModel: RestoreAlbumViewModel = hiltViewModel()
                 val state by viewModel.state.collectAsStateWithLifecycle()
-                val id = entry.arguments?.getString("objectId").orEmpty()
-                PreviewScreen(state.items.firstOrNull { it.objectId == id }, state, restoreCallbacks(viewModel, go), back)
+                val callbacks = remember(viewModel, entry) {
+                    viewModel.browserCallbacks { openFrom(navigation, entry, Routes.restoreView(it)) }
+                }
+                RestoreAlbumScreen(state, callbacks, viewModel::clearSelection, back)
+            }
+        }
+        composable(Routes.RESTORE_VIEW) {
+            Protected {
+                val viewModel: RestoreViewerViewModel = hiltViewModel()
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                val callbacks = remember(viewModel) { viewModel.browserCallbacks {} }
+                val actions = remember(viewModel) {
+                    RestoreViewerActions(
+                        retry = viewModel::open, useThisConnection = viewModel::useThisConnection,
+                        cancel = viewModel::cancel, removeDownload = viewModel::removeDownload,
+                    )
+                }
+                RestoreViewerScreen(state, callbacks, actions, back)
+            }
+        }
+        composable(Routes.RECOVERY) { entry ->
+            Protected {
+                val viewModel: RecoveryViewModel = hiltViewModel()
+                val state by viewModel.state.collectAsStateWithLifecycle()
+                val callbacks = remember(viewModel, entry) {
+                    recoveryCallbacks(viewModel, { openFrom(navigation, entry, it) }, { go(Routes.LOGIN) })
+                }
+                RecoveryScreen(state, callbacks, back)
             }
         }
         composable(Routes.LOGIN) {
@@ -320,19 +391,32 @@ fun AppNavHost(navigation: NavHostController, root: RootViewModel, rootState: Ro
     }
 }
 
-private fun restoreCallbacks(viewModel: RestoreViewModel, go: (String) -> Unit) = RestoreCallbacks(
-    loadBackup = viewModel::loadBackup,
-    recoveryScan = viewModel::recoveryScan,
-    toggle = viewModel::toggle,
-    select = viewModel::select,
-    restore = viewModel::restoreSelected,
-    dismissMobile = viewModel::dismissMobileConfirmation,
-    export = viewModel::export,
-    deleteFromBackup = viewModel::deleteFromBackup,
+fun restoreCallbacks(viewModel: RestoreViewModel, open: (String) -> Unit, signIn: () -> Unit) = RestoreCallbacks(
+    browser = viewModel.browserCallbacks { open(Routes.restoreView(it)) },
+    sync = TaskCardActions(
+        start = viewModel::load, unlock = viewModel::unlock, resume = viewModel::resumeSync,
+        useThisConnection = viewModel::useThisConnection, cancel = viewModel::cancelSync, signIn = signIn,
+    ),
+    confirmSync = viewModel::confirmSync,
+    dismissSync = viewModel::dismissSync,
+    openRecovery = { open(Routes.RECOVERY) },
+    openAlbum = { open(Routes.restoreAlbum(it)) },
+    clearSelection = viewModel::clearSelection,
     clearPreviews = viewModel::clearPreviews,
-    openPreview = { go(Routes.preview(it)) },
-    signIn = { go(Routes.LOGIN) },
-    messageShown = viewModel::messageShown,
+)
+
+fun recoveryCallbacks(viewModel: RecoveryViewModel, open: (String) -> Unit, signIn: () -> Unit) = RecoveryCallbacks(
+    browser = viewModel.browserCallbacks { open(Routes.restoreView(it)) },
+    scan = TaskCardActions(
+        start = viewModel::scan, unlock = viewModel::unlock, resume = viewModel::resume,
+        useThisConnection = viewModel::useThisConnection, cancel = viewModel::cancelScan, signIn = signIn,
+    ),
+    confirmStart = viewModel::confirmStart,
+    dismissStart = viewModel::dismissStart,
+    openLocal = { open(Routes.viewer("all", it)) },
+    backUp = viewModel::backUp,
+    removeEntries = viewModel::removeEntries,
+    clearSelection = viewModel::clearSelection,
 )
 
 @Composable
