@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import app.ptgallery.common.backup.ConditionSettings
 import app.ptgallery.common.backup.NetworkPolicySettings
+import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.security.LockTimeout
 import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.backup.BackupSizeLimit
@@ -36,6 +37,11 @@ data class AppSettings(
     /** Albums included in automatic backup; empty means every album. */
     val autoBackupBucketIds: Set<String> = emptySet(),
     val queuePaused: Boolean = false,
+
+    /** How the Photos tab, the Videos tab and album screens are sorted; each remembers its own. */
+    val photoSort: MediaSort = MediaSort.NEWEST,
+    val videoSort: MediaSort = MediaSort.NEWEST,
+    val albumSort: MediaSort = MediaSort.NEWEST,
 
     val backupMode: BackupMode = BackupMode.WIFI_ONLY,
     val allowMeteredWifi: Boolean = false,

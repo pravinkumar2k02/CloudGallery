@@ -4,13 +4,17 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -41,10 +45,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -90,8 +96,12 @@ fun ViewerScreen(
         return
     }
 
+    // The page count and the page keys must always come from the same list. The pager is composed
+    // later than this function (inside the Scaffold), so lambdas holding the list itself could pair
+    // a new count with old keys, which crashed when a photo or video arrived while viewing.
+    val pages by rememberUpdatedState(state.items)
     val initial = remember { state.items.indexOfFirst { it.mediaKey == viewModel.currentKey }.coerceAtLeast(0) }
-    val pager = rememberPagerState(initialPage = initial) { state.items.size }
+    val pager = rememberPagerState(initialPage = initial) { pages.size }
     LaunchedEffect(pager.currentPage, state.items) {
         state.items.getOrNull(pager.currentPage)?.let { viewModel.onPageChanged(it.mediaKey) }
     }
@@ -99,8 +109,7 @@ fun ViewerScreen(
     var info by rememberSaveable { mutableStateOf(false) }
     val item = state.items.getOrNull(pager.currentPage)
 
-    // The top bar's height below the status bar, kept clear above videos.
-    val topBarHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
+    ImmersiveSystemBars(showBars = chrome || info)
 
     // No insets from the frame, so its padding is zero: the video controls and bars handle the
     // insets themselves.
@@ -110,13 +119,13 @@ fun ViewerScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { framePadding ->
         Box(Modifier.fillMaxSize().padding(framePadding)) {
-            HorizontalPager(pager, Modifier.fillMaxSize(), key = { state.items[it].mediaKey }) { page ->
-                val media = state.items[page]
+            HorizontalPager(pager, Modifier.fillMaxSize(), key = { pages.getOrNull(it)?.mediaKey ?: it }) { page ->
+                val media = pages.getOrNull(page) ?: return@HorizontalPager
                 if (media.kind == MediaKind.PHOTO) {
                     ZoomableImage(media.uri, "Photo taken ${Formats.dateTime(media.takenAtMs)}") { chrome = !chrome }
                 } else if (page == pager.settledPage) {
-                    // The viewer's top bar follows the video controls.
-                    VideoPlayer(media.uri.toUri(), topBarHeight = topBarHeight) { chrome = it }
+                    // The viewer's top bar and the system bars follow the video controls.
+                    VideoPlayer(media.uri.toUri()) { chrome = it }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         AsyncImage(media.uri, contentDescription = null, Modifier.fillMaxSize())
@@ -142,6 +151,7 @@ fun ViewerScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ViewerBar(
     viewModel: ViewerViewModel,
@@ -159,8 +169,13 @@ private fun ViewerBar(
     val deleteFromDevice = rememberDeviceDelete(gallery::deleteFromDevice, gallery::afterDeviceDelete)
     TopAppBar(
         title = {},
+        // A soft fade rather than a solid strip across the picture.
+        modifier = Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent))),
+        // Room for the status bar even while it's hidden, so the bar doesn't jump when it returns.
+        windowInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
         colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color.Black.copy(alpha = 0.5f), navigationIconContentColor = Color.White,
+            containerColor = Color.Transparent, navigationIconContentColor = Color.White,
             actionIconContentColor = Color.White,
         ),
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },

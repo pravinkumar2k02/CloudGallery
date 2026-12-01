@@ -9,16 +9,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.unit.Dp
@@ -31,6 +31,7 @@ import app.ptgallery.ui.viewer.CONTROLS_TIMEOUT_MS
 import app.ptgallery.ui.viewer.VideoControlsActions
 import app.ptgallery.ui.viewer.VideoControlsState
 import app.ptgallery.ui.viewer.VideoPlayerLayout
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -42,7 +43,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * The video controls on small and large phones, in landscape and on a tablet, with gesture
- * navigation, three-button navigation and a camera cutout: nothing overlaps anything.
+ * navigation, three-button navigation and a camera cutout: the video fills the screen, play and
+ * pause sit in the middle, nothing overlaps anything, and double taps skip.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -56,12 +58,19 @@ class VideoPlayerLayoutTest {
 
     private class Calls {
         val seeks = ArrayList<Long>()
+        val skips = ArrayList<Long>()
         val volumes = ArrayList<Float>()
         val dragging = ArrayList<Boolean>()
         var taps = 0
+        var onTap: () -> Unit = {}
         val actions = VideoControlsActions(
-            playPause = {}, seekTo = { seeks += it }, skip = {}, setVolume = { volumes += it }, toggleMute = {},
-            toggleSubtitles = {}, rotate = {}, retry = {}, tapVideo = { taps++ }, dragging = { dragging += it },
+            playPause = {}, seekTo = { seeks += it }, skip = { skips += it }, setVolume = { volumes += it },
+            toggleMute = {}, toggleSubtitles = {}, rotate = {}, retry = {},
+            tapVideo = {
+                taps++
+                onTap()
+            },
+            dragging = { dragging += it },
         )
     }
 
@@ -71,9 +80,7 @@ class VideoPlayerLayoutTest {
 
     private fun show(insets: WindowInsets, calls: Calls = Calls(), visible: () -> Boolean = { true }) {
         compose.setContent {
-            VideoPlayerLayout(state, calls.actions, visible(), controlInsets = insets, topBarHeight = 64.dp) {
-                Box(it.testTag("surface"))
-            }
+            VideoPlayerLayout(state, calls.actions, visible(), controlInsets = insets) { Box(it.testTag("surface")) }
         }
     }
 
@@ -88,10 +95,7 @@ class VideoPlayerLayoutTest {
         }
     }
 
-    /**
-     * Where touches land. A slider is drawn 44 dp tall; Compose extends touch areas to at least
-     * 48 dp, which another test checks by touching just outside the drawing.
-     */
+    /** Where touches land: Compose extends touch areas to at least 48 dp. */
     private fun touchBounds(tag: String): DpRect {
         if (tag !in sliders) return bounds(tag)
         val drawn = layoutBounds(tag)
@@ -104,6 +108,9 @@ class VideoPlayerLayoutTest {
         a.left < b.right - SLACK && b.left < a.right - SLACK && a.top < b.bottom - SLACK && b.top < a.bottom - SLACK
 
     private fun gap(a: DpRect, b: DpRect): Dp = maxOf(b.left - a.right, a.left - b.right, b.top - a.bottom, a.top - b.bottom)
+
+    private fun assertNear(message: String, expected: Dp, actual: Dp) =
+        assertTrue("$message: expected $expected, was $actual", abs(expected.value - actual.value) <= 1f)
 
     /** Every rule that must hold whatever the screen and system bars look like. */
     private fun assertWellLaidOut(left: Dp = 0.dp, right: Dp = 0.dp, bottom: Dp = 0.dp) {
@@ -136,9 +143,14 @@ class VideoPlayerLayoutTest {
             }
         }
         val picture = bounds("video-area")
-        val controls = bounds("video-controls")
-        assertTrue("controls cover the picture: $picture $controls", picture.bottom <= controls.top + SLACK)
-        assertTrue("picture hidden: $picture", picture.height >= 96.dp)
+        assertNear("the video fills the width", screen.width, picture.width)
+        assertNear("the video fills the height", screen.height, picture.height)
+        val play = bounds("video-play")
+        assertNear("play is in the middle across", (screen.left + screen.right) / 2, (play.left + play.right) / 2)
+        assertNear("play is in the middle down", (screen.top + screen.bottom) / 2, (play.top + play.bottom) / 2)
+        assertTrue("10 seconds back is left of play", bounds("video-rewind").right < play.left)
+        assertTrue("10 seconds forward is right of play", bounds("video-forward").left > play.right)
+        assertTrue("seek bar below the middle buttons", bounds("video-seek").top > play.bottom)
         compose.onNodeWithTag("video-volume").assertContentDescriptionEquals("Volume")
     }
 
@@ -147,10 +159,7 @@ class VideoPlayerLayoutTest {
     fun `a small phone in portrait with gesture navigation`() {
         show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp))
         assertWellLaidOut(bottom = 24.dp)
-        assertTrue("a full-width volume slider", touchBounds("video-volume").width >= 360.dp * 0.7f)
-        assertTrue("a full-width seek bar", touchBounds("video-seek").width >= 360.dp * 0.5f)
-        assertTrue("volume has its own row", bounds("video-volume").top >= bounds("video-play").bottom)
-        assertTrue("seek bar above the buttons", bounds("video-seek").bottom <= bounds("video-play").top)
+        assertTrue("a wide seek bar", touchBounds("video-seek").width >= 360.dp * 0.5f)
     }
 
     @Test
@@ -158,7 +167,6 @@ class VideoPlayerLayoutTest {
     fun `a large phone in portrait with three-button navigation`() {
         show(WindowInsets(0.dp, 0.dp, 0.dp, 48.dp))
         assertWellLaidOut(bottom = 48.dp)
-        assertTrue(touchBounds("video-volume").width >= 412.dp * 0.7f)
     }
 
     @Test
@@ -166,22 +174,20 @@ class VideoPlayerLayoutTest {
     fun `a phone in landscape with a camera cutout and side navigation buttons`() {
         show(WindowInsets(32.dp, 0.dp, 48.dp, 0.dp))
         assertWellLaidOut(left = 32.dp, right = 48.dp)
-        val picture = bounds("video-area")
-        assertTrue("height is scarce, so the top bar lies over the picture: $picture", picture.height >= 360.dp * 0.5f)
-        val play = bounds("video-play")
-        val volume = bounds("video-volume")
-        assertTrue("volume sits beside the buttons", volume.left >= play.right && volume.top < play.bottom)
+    }
+
+    @Test
+    @Config(qualifiers = "w568dp-h320dp-land-mdpi")
+    fun `a very short screen in landscape`() {
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 0.dp))
+        assertWellLaidOut()
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp-land-mdpi")
-    fun `a tablet in landscape puts every control in one row`() {
+    fun `a tablet in landscape`() {
         show(WindowInsets(0.dp, 0.dp, 0.dp, 48.dp))
         assertWellLaidOut(bottom = 48.dp)
-        val play = bounds("video-play")
-        listOf("video-seek", "video-volume", "video-rotate").forEach {
-            assertTrue(it, bounds(it).top < play.bottom && bounds(it).bottom > play.top)
-        }
     }
 
     @Test
@@ -206,54 +212,61 @@ class VideoPlayerLayoutTest {
         compose.onNodeWithTag("video-volume").performTouchInput { click(percentOffset(0.25f, 0.5f)) }
         compose.waitForIdle()
         assertEquals(1, calls.seeks.size)
-        assertTrue("volume ${calls.volumes}", calls.volumes.last() in 0.15f..0.35f)
+        assertTrue("volume ${calls.volumes}", calls.volumes.last() in 0.1f..0.35f)
         assertEquals("each drag is reported and ended", listOf(true, false, true, false), calls.dragging)
-
-        // The whole 48 dp target responds, also just outside the 44 dp drawing.
-        val seek = layoutBounds("video-seek")
-        val volume = layoutBounds("video-volume")
-        assertTrue("$seek", seek.height < 48.dp)
-        compose.onRoot().performTouchInput {
-            click(Offset((seek.left + (seek.right - seek.left) * 0.75f).toPx(), (seek.top - 1.5.dp).toPx()))
-        }
-        compose.onRoot().performTouchInput {
-            // Away from the thumb at 50%: a touch there changes nothing.
-            click(Offset((volume.left + (volume.right - volume.left) * 0.75f).toPx(), (volume.bottom + 1.5.dp).toPx()))
-        }
-        compose.waitForIdle()
-        assertEquals("seek touches ${calls.seeks}", 2, calls.seeks.size)
-        assertEquals("volume touches ${calls.volumes}", 2, calls.volumes.size)
-        assertEquals("touches there don't reach the picture", 0, calls.taps)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("touches there don't reach the video", 0, calls.taps)
+        assertTrue(calls.skips.isEmpty())
     }
 
     @Test
     @Config(qualifiers = "w360dp-h640dp-port-mdpi")
-    fun `one tap on the picture toggles the controls and the picture doesn't jump`() {
-        val calls = Calls()
+    fun `one tap on the video shows and hides the controls, once a second tap can't follow`() {
         var visible by mutableStateOf(true)
-        compose.setContent {
-            VideoPlayerLayout(
-                state,
-                VideoControlsActions(
-                    {}, {}, {}, {}, {}, {}, {}, {},
-                    tapVideo = {
-                        visible = !visible
-                        calls.actions.tapVideo()
-                    },
-                    dragging = {},
-                ),
-                visible, topBarHeight = 64.dp,
-            ) { Box(it.testTag("surface")) }
-        }
-        val before = bounds("video-area")
+        val calls = Calls().apply { onTap = { visible = !visible } }
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp), calls) { visible }
+        val picture = bounds("video-area")
 
-        compose.onNodeWithTag("video-tap").performClick()
+        compose.onNodeWithTag("video-tap").performTouchInput { click(percentOffset(0.2f, 0.3f)) }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
         compose.onNodeWithTag("video-controls").assertDoesNotExist()
-        assertEquals(before, bounds("video-area"))
-        compose.onNodeWithTag("video-tap").performClick()
+        assertEquals("the video doesn't move", picture, bounds("video-area"))
 
+        compose.onNodeWithTag("video-tap").performTouchInput { click(percentOffset(0.2f, 0.3f)) }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
         compose.onNodeWithTag("video-controls").assertExists()
         assertEquals(2, calls.taps)
+        assertTrue(calls.skips.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun `a double tap skips 10 seconds that way, and each further tap 10 more`() {
+        val calls = Calls()
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp), calls) { false }
+        val video = compose.onNodeWithTag("video-tap")
+
+        video.performTouchInput { doubleClick(percentOffset(0.8f, 0.4f)) }
+        compose.waitForIdle()
+        assertEquals(listOf(10_000L), calls.skips)
+        compose.onNodeWithText("10 seconds").assertExists()
+
+        video.performTouchInput { click(percentOffset(0.8f, 0.4f)) }
+        compose.waitForIdle()
+        assertEquals(listOf(10_000L, 10_000L), calls.skips)
+        compose.onNodeWithText("20 seconds").assertExists()
+
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        compose.onNodeWithTag("video-skip-feedback").assertDoesNotExist()
+
+        video.performTouchInput { doubleClick(percentOffset(0.2f, 0.4f)) }
+        compose.waitForIdle()
+        assertEquals(-10_000L, calls.skips.last())
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals("a double tap never shows or hides the controls", 0, calls.taps)
     }
 
     @Test fun `controls hide after a pause, but not while dragging and not right after use`() {

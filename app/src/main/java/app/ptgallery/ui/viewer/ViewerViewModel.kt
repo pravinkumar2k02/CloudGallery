@@ -4,12 +4,16 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.backup.work.BackupScheduler
+import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.BackupObjectEntity
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.PtgDatabase
+import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.restore.RestoreEngine
 import app.ptgallery.ui.gallery.SmartAlbum
+import app.ptgallery.ui.gallery.apply
+import app.ptgallery.ui.gallery.forItems
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,8 +21,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -50,6 +56,7 @@ class ViewerViewModel @Inject constructor(
     private val restore: RestoreEngine,
     private val scheduler: BackupScheduler,
     playlist: ViewerPlaylist,
+    settings: SettingsStore,
 ) : ViewModel() {
 
     val startKey: String = saved.get<String>("key").orEmpty()
@@ -61,21 +68,33 @@ class ViewerViewModel @Inject constructor(
 
     private val personRefs = database.faces().observeRefs()
 
-    private val items = combine(database.localMedia().observeAvailable(), personRefs) { all, refs ->
+    /** The order of the grid the viewer was opened from, so swiping follows it. */
+    private val order = settings.settings.map {
         when (scope) {
-            "videos" -> all.filter { it.kind == MediaKind.VIDEO }
-            "album" -> SmartAlbum.itemsOf(argument, all)
+            "all" -> it.photoSort
+            "videos" -> it.videoSort
+            "album" -> it.albumSort
+            else -> MediaSort.NEWEST
+        }
+    }.distinctUntilChanged()
+
+    private val items = combine(database.localMedia().observeAvailable(), personRefs, order) { all, refs, sort ->
+        fun sorted(list: List<LocalMediaEntity>) = sort.forItems(list).apply(list)
+        when (scope) {
+            "videos" -> sorted(all.filter { it.kind == MediaKind.VIDEO })
+            "album" -> sorted(SmartAlbum.itemsOf(argument, all))
             "person" -> {
                 val keys = refs.filter { it.personId == argument.toLongOrNull() }.mapTo(HashSet()) { it.mediaKey }
                 all.filter { it.mediaKey in keys }
             }
 
+            // Search results keep the order they were shown in.
             "search" -> {
                 val byKey = all.associateBy { it.mediaKey }
                 searchKeys.mapNotNull(byKey::get).ifEmpty { all }
             }
 
-            else -> all
+            else -> sorted(all)
         }
     }
 

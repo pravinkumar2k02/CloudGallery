@@ -11,13 +11,10 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddPhotoAlternate
-import androidx.compose.material.icons.filled.CalendarViewMonth
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -27,14 +24,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.gallery.TimelineGrouping
+import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.media.MediaAccess
 import app.ptgallery.ui.common.AppTopBar
@@ -75,11 +76,25 @@ fun MediaCollectionScreen(
     actions: @Composable () -> Unit = {},
     header: (@Composable () -> Unit)? = null,
     gridState: LazyGridState = rememberLazyGridState(),
+    sort: MediaSort = MediaSort.NEWEST,
+    onSort: ((MediaSort) -> Unit)? = null,
+    onGrouping: ((TimelineGrouping) -> Unit)? = null,
 ) {
     val snackbar = remember { SnackbarHostState() }
     MessageEffect(state.message, snackbar, callbacks.messageShown)
     BackHandler(enabled = state.selection.isNotEmpty(), onBack = callbacks.clearSelection)
     val selected = items.filter { it.mediaKey in state.selection }
+    val order = sort.forItems(items)
+    val sorted = remember(items, order) { order.apply(items) }
+    val videoOrders = remember(items) { items.isNotEmpty() && items.all { it.kind == MediaKind.VIDEO } }
+    // A newly chosen order starts at the top. Coming back to the screen keeps the scroll position.
+    var scrolledFor by rememberSaveable { mutableStateOf(order) }
+    LaunchedEffect(order, state.loading) {
+        if (!state.loading && scrolledFor != order) {
+            scrolledFor = order
+            gridState.scrollToItem(0)
+        }
+    }
     Scaffold(
         topBar = {
             if (state.selection.isNotEmpty()) {
@@ -94,7 +109,14 @@ fun MediaCollectionScreen(
                     onDeleteFromDevice = callbacks.deleteFromDevice,
                 )
             } else {
-                AppTopBar(title, navigationIcon, actions, showSettings = true)
+                AppTopBar(
+                    title, navigationIcon,
+                    actions = {
+                        actions()
+                        if (onSort != null) SortMenu(order, videoOrders, onSort, grouping, onGrouping)
+                    },
+                    showSettings = true,
+                )
             }
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -115,8 +137,10 @@ fun MediaCollectionScreen(
                     )
 
                     else -> MediaGrid(
-                        items, grouping, state.selection, callbacks.open, callbacks.toggle, callbacks.toggleAll,
+                        sorted, grouping.takeIf { order.byDate }, state.selection, callbacks.open, callbacks.toggle,
+                        callbacks.toggleAll,
                         contentPadding = PaddingValues(bottom = 24.dp), header = header, state = gridState,
+                        showSize = order == MediaSort.LARGEST || order == MediaSort.SMALLEST,
                     )
                 }
             }
@@ -161,8 +185,8 @@ fun TimelineScreen(
     callbacks: GalleryCallbacks,
     onGrouping: (TimelineGrouping) -> Unit,
     onSearch: () -> Unit,
+    onSort: (MediaSort) -> Unit = {},
 ) {
-    var groupingMenu by remember { mutableStateOf(false) }
     MediaCollectionScreen(
         title = "Photos",
         state = state,
@@ -174,19 +198,9 @@ fun TimelineScreen(
         actions = {
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
             IconButton(onClick = callbacks.pick) { Icon(Icons.Default.AddPhotoAlternate, "Choose photos to add") }
-            IconButton(onClick = { groupingMenu = true }) { Icon(Icons.Default.CalendarViewMonth, "Change grouping") }
-            DropdownMenu(groupingMenu, onDismissRequest = { groupingMenu = false }) {
-                TimelineGrouping.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "Group by ${option.name.lowercase()}" + if (option == state.grouping) "  ✓" else "",
-                            )
-                        },
-                        onClick = { groupingMenu = false; onGrouping(option) },
-                    )
-                }
-            }
         },
+        sort = state.photoSort,
+        onSort = onSort,
+        onGrouping = onGrouping,
     )
 }

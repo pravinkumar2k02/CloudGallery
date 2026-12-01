@@ -8,6 +8,7 @@ import app.ptgallery.backup.BackupMaintenance
 import app.ptgallery.backup.BackupRepository
 import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.common.error.Outcome
+import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.gallery.TimelineGrouping
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.AlbumEntity
@@ -46,9 +47,15 @@ data class GalleryUiState(
     val autoBackupBuckets: Set<String> = emptySet(),
     /** Person names per media key, for search. */
     val people: Map<String, List<String>> = emptyMap(),
+    val photoSort: MediaSort = MediaSort.NEWEST,
+    val videoSort: MediaSort = MediaSort.NEWEST,
+    val albumSort: MediaSort = MediaSort.NEWEST,
 ) {
     val selected: List<LocalMediaEntity> get() = items.filter { it.mediaKey in selection }
 }
+
+/** Screens that remember their own sort order. */
+enum class SortScope { PHOTOS, VIDEOS, ALBUMS }
 
 /** Virtual albums that exist alongside the device's own folders. */
 enum class SmartAlbum(val id: String, val title: String) {
@@ -115,6 +122,7 @@ class GalleryViewModel @Inject constructor(
         GalleryUiState(
             loading = false, items = items, albums = albums, cloudBackupEnabled = current.cloudBackupEnabled,
             autoBackupBuckets = current.autoBackupBucketIds, people = personNames,
+            photoSort = current.photoSort, videoSort = current.videoSort, albumSort = current.albumSort,
         )
     }
 
@@ -132,6 +140,18 @@ class GalleryViewModel @Inject constructor(
 
     fun setGrouping(value: TimelineGrouping) {
         saved[KEY_GROUPING] = value.name
+    }
+
+    fun setSort(scope: SortScope, sort: MediaSort) {
+        viewModelScope.launch {
+            settings.update {
+                when (scope) {
+                    SortScope.PHOTOS -> it.copy(photoSort = sort)
+                    SortScope.VIDEOS -> it.copy(videoSort = sort)
+                    SortScope.ALBUMS -> it.copy(albumSort = sort)
+                }
+            }
+        }
     }
 
     fun toggle(key: String) {

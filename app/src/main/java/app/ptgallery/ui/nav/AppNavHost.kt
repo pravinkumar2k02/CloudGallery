@@ -42,6 +42,7 @@ import app.ptgallery.ui.gallery.GalleryViewModel
 import app.ptgallery.ui.gallery.MediaCollectionScreen
 import app.ptgallery.ui.gallery.SearchScreen
 import app.ptgallery.ui.gallery.SmartAlbum
+import app.ptgallery.ui.gallery.SortScope
 import app.ptgallery.ui.gallery.TimelineScreen
 import app.ptgallery.ui.gallery.rememberDeviceDelete
 import app.ptgallery.ui.gallery.rememberMediaPermissionRequest
@@ -191,6 +192,7 @@ private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootSta
             TimelineScreen(
                 state, galleryCallbacks(viewModel) { go(Routes.viewer("all", it)) }, viewModel::setGrouping,
                 onSearch = { go(Routes.SEARCH) },
+                onSort = { viewModel.setSort(SortScope.PHOTOS, it) },
             )
         }
         composable(Routes.VIDEOS) {
@@ -200,6 +202,8 @@ private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootSta
             MediaCollectionScreen(
                 "Videos", state, videos, state.grouping, galleryCallbacks(viewModel) { go(Routes.viewer("videos", it)) },
                 emptyTitle = "No videos", emptyDescription = "Videos on this device appear here.",
+                sort = state.videoSort, onSort = { viewModel.setSort(SortScope.VIDEOS, it) },
+                onGrouping = viewModel::setGrouping,
             )
         }
         composable(Routes.ALBUMS) {
@@ -434,6 +438,8 @@ private fun AlbumDetail(
     MediaCollectionScreen(
         title, state, items, state.grouping, callbacks,
         emptyTitle = "This album is empty", emptyDescription = "There is nothing here any more.",
+        sort = state.albumSort, onSort = { viewModel.setSort(SortScope.ALBUMS, it) },
+        onGrouping = viewModel::setGrouping,
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
         actions = {
             // Only real device folders can be chosen for automatic backup.

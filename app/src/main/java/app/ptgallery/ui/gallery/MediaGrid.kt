@@ -80,6 +80,8 @@ fun MediaGrid(
     state: LazyGridState = rememberLazyGridState(),
     contentPadding: PaddingValues = PaddingValues(),
     header: (@Composable () -> Unit)? = null,
+    /** Shows each file's size on its tile, for grids sorted by size. */
+    showSize: Boolean = false,
 ) {
     val sections = remember(items, grouping) {
         grouping?.let { TimelineGrouper.group(items, it, ZoneId.systemDefault()) { item -> item.takenAtMs } }
@@ -95,7 +97,9 @@ fun MediaGrid(
     ) {
         if (header != null) item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
         if (sections == null) {
-            items(items, key = { it.mediaKey }) { MediaTile(it, it.mediaKey in selection, selecting, onOpen, onToggle) }
+            items(items, key = { it.mediaKey }) {
+                MediaTile(it, it.mediaKey in selection, selecting, showSize, onOpen, onToggle)
+            }
         } else {
             sections.forEach { section ->
                 item(key = "s:${section.start}", span = { GridItemSpan(maxLineSpan) }) {
@@ -114,7 +118,7 @@ fun MediaGrid(
                     }
                 }
                 items(section.items, key = { it.mediaKey }) {
-                    MediaTile(it, it.mediaKey in selection, selecting, onOpen, onToggle)
+                    MediaTile(it, it.mediaKey in selection, selecting, showSize, onOpen, onToggle)
                 }
             }
         }
@@ -141,6 +145,7 @@ private fun MediaTile(
     item: LocalMediaEntity,
     selected: Boolean,
     selecting: Boolean,
+    showSize: Boolean,
     onOpen: (LocalMediaEntity) -> Unit,
     onToggle: (String) -> Unit,
 ) {
@@ -148,6 +153,7 @@ private fun MediaTile(
     val description = buildString {
         append(if (item.kind == MediaKind.VIDEO) "Video, ${Formats.duration(item.durationMs)}, " else "Photo, ")
         append(Formats.dateTime(item.takenAtMs))
+        if (showSize) append(", ${Formats.bytes(item.sizeBytes)}")
         if (item.favorite) append(", favorite")
         append(", ")
         append(badge?.label ?: "Not backed up")
@@ -188,6 +194,15 @@ private fun MediaTile(
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(14.dp), tint = Color.White)
                 Text(Formats.duration(item.durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
             }
+        }
+        // Between the corner icons, so neither covers it.
+        if (showSize && item.sizeBytes >= 0) {
+            Text(
+                Formats.bytes(item.sizeBytes), color = Color.White, style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+                    .background(Scrim, RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
         if (item.favorite) TileIcon(Icons.Default.Favorite, Modifier.align(Alignment.BottomStart))
         if (badge != null) TileIcon(badge.icon, Modifier.align(Alignment.BottomEnd))

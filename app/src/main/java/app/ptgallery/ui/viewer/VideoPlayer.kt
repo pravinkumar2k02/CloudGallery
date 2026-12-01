@@ -6,9 +6,6 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,8 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -55,8 +50,7 @@ private const val POSITION_POLL_MS = 400L
 fun VideoPlayer(
     uri: Uri,
     modifier: Modifier = Modifier,
-    controlInsets: WindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal),
-    topBarHeight: Dp = 0.dp,
+    controlInsets: WindowInsets = videoControlInsets(),
     onControlsVisible: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -67,6 +61,8 @@ fun VideoPlayer(
     var visible by rememberSaveable(uri.toString()) { mutableStateOf(true) }
     var duration by remember(uri) { mutableLongStateOf(0L) }
     var playing by remember(uri) { mutableStateOf(false) }
+    var wantsPlay by remember(uri) { mutableStateOf(false) }
+    var playback by remember(uri) { mutableIntStateOf(Player.STATE_IDLE) }
     var tracks by remember(uri) { mutableStateOf(Tracks.EMPTY) }
     var failed by remember(uri) { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
@@ -86,8 +82,16 @@ fun VideoPlayer(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                playback = playbackState
                 if (player.duration != C.TIME_UNSET) duration = player.duration
-                if (playbackState == Player.STATE_ENDED) visible = true
+                if (playbackState == Player.STATE_ENDED) {
+                    position = player.currentPosition
+                    visible = true
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                wantsPlay = playWhenReady
             }
 
             override fun onTracksChanged(current: Tracks) {
@@ -142,7 +146,7 @@ fun VideoPlayer(
 
     val actions = VideoControlsActions(
         playPause = {
-            if (player.isPlaying) {
+            if (player.playWhenReady && player.playbackState != Player.STATE_ENDED) {
                 player.pause()
                 position = player.currentPosition
             } else {
@@ -197,7 +201,9 @@ fun VideoPlayer(
         state = VideoControlsState(
             positionMs = position,
             durationMs = duration,
-            playing = playing,
+            playing = wantsPlay && playback != Player.STATE_ENDED,
+            buffering = playback == Player.STATE_BUFFERING,
+            ended = playback == Player.STATE_ENDED,
             volume = volume,
             muted = muted,
             hasSubtitles = textTracks.isNotEmpty(),
@@ -208,7 +214,6 @@ fun VideoPlayer(
         controlsVisible = visible,
         modifier = modifier,
         controlInsets = controlInsets,
-        topBarHeight = topBarHeight,
     ) { surfaceModifier ->
         AndroidView(
             factory = { viewContext ->
@@ -217,6 +222,8 @@ fun VideoPlayer(
             },
             update = { view ->
                 view.player = player
+                // The screen mustn't dim or lock in the middle of a video.
+                view.keepScreenOn = playing
                 view.videoSurfaceView?.let { surface ->
                     surface.rotation = rotation.toFloat()
                     val sideways = rotation % 180 != 0

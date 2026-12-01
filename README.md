@@ -40,6 +40,12 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   backed up* and *Unrecoverable*, offering only actions that can succeed. You can cancel it at
   any point, resume it later, or start again. It never marks an unchecked item as missing.
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
+* **Video player:** full screen, with play/pause in the middle between 10-second buttons.
+  Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. The
+  controls and the system bars hide while playing, and a single tap brings them back.
+* **Sorting** on Photos, Videos and album screens: newest, oldest, largest or smallest first,
+  or by name, plus longest or shortest where everything is a video. Each of the three keeps its
+  own choice, the viewer swipes in the same order, and size sorts show each file's size.
 * **Browsing a backup:** tap opens, long press selects, and the checkbox appears only while
   selecting. A backup album shows only its own items.
 * **Settings** is on every main screen; Back returns to where you were.
@@ -291,6 +297,8 @@ switch. Android Data Saver is respected.
   Telegram app counts as backed up until a check of recent uploads or a recovery scan notices.
 * Changing the destination chat affects new uploads only.
 * Excluding an item doesn't delete an existing backup of it.
+* On the Android emulator, swiping from one video straight to another can leave the picture
+  black (1.1.1 does the same there); opening it from the grid works. Not checked on a phone.
 * Two devices writing the same vault at the same moment can each publish an index; the
   newest-sequence merge reduces, but doesn't eliminate, the risk of a missed entry. The
   recovery scan finds the files.
@@ -302,10 +310,13 @@ switch. Android Data Saver is respected.
 Recorded 2026-12-01 on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist
 are in [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-For **1.1.1** (automatic backup and *Back up now* changes), all 153 app JVM tests pass and the
-release build's lint check passes. The core modules didn't change. The full lint run, device
-tests, emulator checks and APK launch below were done on 1.1.0 and not repeated; the 1.1.1
-APK was built, signed and inspected, but not launched.
+For **1.2.0** (new video player, sorting, and a viewer crash fix), all 155 app JVM tests and 61
+`core-common` tests passed before the crash fix, which was checked on the emulator. With the
+fake Telegram on an Android 16 emulator, the player in portrait and landscape (double tap,
+full screen, swiping between videos), sorting, and adding photos while one was open were
+checked by screenshot. The release build's lint check passes; the 1.2.0 release APK was
+built and inspected, but not launched. The full lint run, device tests and the checks below
+were done on 1.1.0 and not repeated.
 
 | Check (1.1.0) | Result |
 |---|---|
