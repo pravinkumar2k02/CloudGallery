@@ -325,6 +325,7 @@ Download the APK from the repository's Releases page and open it on the phone (a
 installing from your browser or file manager when asked). Then enter your own Telegram API
 ID and hash in the app; none are built in. It's signed with the same key as 1.0.0, so it
 installs over it: your settings, keys and backup index are upgraded in place. Restored copies
-now go to a `CloudGallery` folder (1.0.0 used `PrivateTelegramGallery`). Signing key
-fingerprint (SHA-256):
+go back to their original folder (such as `DCIM` or `Pictures`) when Android allows it.
+Otherwise they go to `Pictures/CloudGallery` or `Movies/CloudGallery` (1.0.0 used a
+`PrivateTelegramGallery` folder there). Signing key fingerprint (SHA-256):
 `66:72:ED:F4:0D:6D:6A:1F:4B:84:30:55:6C:A8:D1:92:C8:93:0A:05:52:DA:46:8D:C1:C2:EA:B9:4B:BB:5A:AF`
