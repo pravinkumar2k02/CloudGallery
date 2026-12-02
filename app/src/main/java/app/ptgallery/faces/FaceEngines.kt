@@ -59,6 +59,7 @@ data class DetectedFace(
     val hasMouth: Boolean,
 )
 
+/** [close] only releases memory; the next call sets the engine up again. */
 interface FaceDetectorEngine : AutoCloseable {
     suspend fun detect(upright: Bitmap): List<DetectedFace>
 }
@@ -72,18 +73,20 @@ interface FaceEmbedder : AutoCloseable {
 
 /** Google ML Kit (bundled model), used only to locate faces and landmarks, entirely on device. */
 class MlKitFaceDetector : FaceDetectorEngine {
-    private val client = lazy<FaceDetector> {
-        FaceDetection.getClient(
-            FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .setMinFaceSize(0.08f)
-                .build(),
-        )
-    }
+    /** Created on first use and again after [close]: a closed ML Kit client rejects every image. */
+    private var client: FaceDetector? = null
+
+    @Synchronized
+    private fun client(): FaceDetector = client ?: FaceDetection.getClient(
+        FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+            .setMinFaceSize(0.08f)
+            .build(),
+    ).also { client = it }
 
     override suspend fun detect(upright: Bitmap): List<DetectedFace> = suspendCancellableCoroutine { continuation ->
-        client.value.process(InputImage.fromBitmap(upright, 0))
+        client().process(InputImage.fromBitmap(upright, 0))
             .addOnSuccessListener { faces -> continuation.resume(faces.map { it.toDetected() }) }
             .addOnFailureListener { continuation.resumeWithException(AppException(AppError.Unexpected("FaceDetector"), it)) }
     }
@@ -113,8 +116,10 @@ class MlKitFaceDetector : FaceDetectorEngine {
         )
     }
 
+    @Synchronized
     override fun close() {
-        if (client.isInitialized()) client.value.close()
+        client?.close()
+        client = null
     }
 }
 

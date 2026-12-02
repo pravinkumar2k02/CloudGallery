@@ -47,6 +47,9 @@ data class BackupItem(
 
     val isDeletedFromDevice: Boolean get() = localUri == null && local == LocalAvailability.DELETED
 
+    /** Viewing it in full means fetching it from Telegram first. */
+    val needsDownload: Boolean get() = localUri == null && !isDownloaded && remote.isUsable
+
     private companion object {
         val DOWNLOADED = setOf(RestoreStatus.READY, RestoreStatus.EXPORTED, RestoreStatus.SKIPPED_DUPLICATE)
     }

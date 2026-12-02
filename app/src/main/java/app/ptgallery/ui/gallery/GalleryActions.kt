@@ -136,7 +136,7 @@ fun rememberDeviceDelete(
     return execute
 }
 
-private enum class PendingConfirm { NONE, DELETE_BACKUP, DELETE_DEVICE }
+private enum class PendingConfirm { NONE, DELETE_BACKUP, DELETE_DEVICE, RESTORE }
 
 /**
  * Contextual actions for a selection. Deleting from the backup and deleting from the device
@@ -152,12 +152,17 @@ fun SelectionTopBar(
     onExclude: (List<String>, Boolean) -> Unit,
     onDeleteFromBackup: (List<String>) -> Unit,
     onDeleteFromDevice: (List<LocalMediaEntity>) -> Unit,
+    onRestore: (List<String>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val systemScreens = LocalSystemScreens.current
     var menu by remember { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(PendingConfirm.NONE) }
     val keys = selected.map { it.mediaKey }
+    // Most actions work on files on this phone; cloud-only items can be restored or deleted.
+    val local = selected.filterNot { it.isCloudOnly }
+    val localKeys = local.map { it.mediaKey }
+    val cloudKeys = selected.filter { it.isCloudOnly }.map { it.mediaKey }
     TopAppBar(
         // Only the number is shown: with four actions there is no room for words on a narrow phone.
         title = {
@@ -171,22 +176,31 @@ fun SelectionTopBar(
             IconButton(
                 onClick = {
                     systemScreens.expect()
-                    ShareIntents.share(context, selected)
+                    ShareIntents.share(context, local)
                 },
+                enabled = local.isNotEmpty(),
             ) { Icon(Icons.Default.Share, "Share") }
-            IconButton(onClick = { onFavorite(keys, !selected.all { it.favorite }) }) {
+            IconButton(onClick = { onFavorite(localKeys, !local.all { it.favorite }) }, enabled = local.isNotEmpty()) {
                 Icon(Icons.Default.Favorite, "Toggle favorite")
             }
-            IconButton(onClick = { onBackup(keys) }, modifier = Modifier.testTag("selection-backup")) {
-                Icon(Icons.Default.CloudUpload, "Back up now")
-            }
+            IconButton(
+                onClick = { onBackup(localKeys) }, enabled = local.isNotEmpty(),
+                modifier = Modifier.testTag("selection-backup"),
+            ) { Icon(Icons.Default.CloudUpload, "Back up now") }
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions") }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Select all") }, onClick = { menu = false; onSelectAll() })
-                val allExcluded = selected.isNotEmpty() && selected.all { it.excluded }
+                if (cloudKeys.isNotEmpty()) {
+                    DropdownMenuItem(
+                        text = { Text("Restore to device…") },
+                        onClick = { menu = false; confirm = PendingConfirm.RESTORE },
+                    )
+                }
+                val allExcluded = local.isNotEmpty() && local.all { it.excluded }
                 DropdownMenuItem(
                     text = { Text(if (allExcluded) "Include in backup" else "Exclude from backup") },
-                    onClick = { menu = false; onExclude(keys, !allExcluded) },
+                    enabled = local.isNotEmpty(),
+                    onClick = { menu = false; onExclude(localKeys, !allExcluded) },
                 )
                 DropdownMenuItem(
                     text = { Text("Delete only from backup…") },
@@ -207,9 +221,24 @@ fun SelectionTopBar(
             title = "Delete from Telegram backup?",
             text = "All backed-up versions of the selected items are permanently deleted from Telegram. " +
                 "This can't be undone. The originals on this device are not touched.\n\n" +
-                "Automatic backup uploads them again while it's on. To keep them out, exclude them from backup first.",
+                "Automatic backup uploads them again while it's on. To keep them out, exclude them from backup first." +
+                if (cloudKeys.isNotEmpty()) {
+                    "\n\nWarning: ${cloudKeys.size} of the selected items aren't on this device. " +
+                        "Deleting them removes the only copy."
+                } else {
+                    ""
+                },
             confirmLabel = "Delete from backup",
             onConfirm = { confirm = PendingConfirm.NONE; onDeleteFromBackup(keys) },
+            onDismiss = { confirm = PendingConfirm.NONE },
+        )
+
+        PendingConfirm.RESTORE -> ConfirmDialog(
+            title = "Restore to this device?",
+            text = "Copies of ${cloudKeys.size} of the selected items are downloaded, decrypted and saved to " +
+                "your gallery. Where other apps can see them, they are no longer encrypted.",
+            confirmLabel = "Restore",
+            onConfirm = { confirm = PendingConfirm.NONE; onRestore(cloudKeys) },
             onDismiss = { confirm = PendingConfirm.NONE },
         )
 

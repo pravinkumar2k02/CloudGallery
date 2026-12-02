@@ -47,27 +47,57 @@ class PreviewLoader(
 ) {
     private val mutex = Mutex()
     private val discarded: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val retriedFailures: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun cached(objectId: String): File? = thumbnails.get(objectId)
 
     /**
-     * Queues a thumbnail for an item on screen. Settled failures are retried only when the
-     * user asks.
+     * Queues a thumbnail for an item on screen, ahead of those queued earlier. Settled failures
+     * are retried only when the user asks, or with [retryFailureOnce] once per app run.
      *
      * @return true if there's work for the preview worker.
      */
-    suspend fun request(objectId: String): Boolean {
+    suspend fun request(objectId: String, retryFailureOnce: Boolean = false): Boolean {
         if (thumbnails.get(objectId) != null) return false
         val job = database.previews().get(objectId)
         return when (job?.status) {
             null, PreviewStatus.READY -> {
-                database.previews().upsert(PreviewJobEntity(objectId, PreviewStatus.QUEUED, updatedAtMs = clock()))
+                queue(objectId)
                 true
             }
 
-            PreviewStatus.QUEUED, PreviewStatus.WAITING_NETWORK -> true
+            PreviewStatus.QUEUED, PreviewStatus.WAITING_NETWORK -> {
+                database.previews().upsert(job.copy(updatedAtMs = clock()))
+                true
+            }
+
+            PreviewStatus.FAILED -> (retryFailureOnce && retriedFailures.add(objectId)).also { if (it) queue(objectId) }
             else -> false
         }
+    }
+
+    private suspend fun queue(objectId: String) {
+        database.previews().upsert(PreviewJobEntity(objectId, PreviewStatus.QUEUED, updatedAtMs = clock()))
+    }
+
+    /**
+     * Queues thumbnails that will probably be scrolled to, behind anything on screen.
+     *
+     * @param objectIds in the order they should be fetched.
+     * @return true if anything was added.
+     */
+    suspend fun prefetch(objectIds: List<String>): Boolean {
+        var added = false
+        objectIds.forEachIndexed { index, objectId ->
+            if (thumbnails.get(objectId) == null && database.previews().get(objectId) == null) {
+                // Ages below any request made for a visible item.
+                database.previews().insertIfAbsent(
+                    PreviewJobEntity(objectId, PreviewStatus.QUEUED, updatedAtMs = (objectIds.size - index).toLong()),
+                )
+                added = true
+            }
+        }
+        return added
     }
 
     /**

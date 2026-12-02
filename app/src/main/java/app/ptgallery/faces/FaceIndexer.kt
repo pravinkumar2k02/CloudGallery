@@ -1,6 +1,7 @@
 package app.ptgallery.faces
 
 import android.graphics.Bitmap
+import androidx.core.graphics.createBitmap
 import androidx.room.withTransaction
 import app.ptgallery.common.backup.ConditionEvaluator
 import app.ptgallery.common.backup.ConditionSettings
@@ -13,6 +14,7 @@ import app.ptgallery.common.faces.FaceQualityPolicy
 import app.ptgallery.common.faces.FaceSourcePolicy
 import app.ptgallery.common.faces.Sharpness
 import app.ptgallery.common.model.WaitReason
+import app.ptgallery.core.SafeLog
 import app.ptgallery.data.db.FaceEmbeddingEntity
 import app.ptgallery.data.db.FaceReclusterEntity
 import app.ptgallery.data.db.LocalMediaEntity
@@ -20,12 +22,18 @@ import app.ptgallery.data.db.MediaFaceCrossRef
 import app.ptgallery.data.db.PersonClusterEntity
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.network.DeviceConditionsProvider
+import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,7 +46,22 @@ fun ByteArray.toEmbedding(): FloatArray {
     return FloatArray(buffer.remaining()).also(buffer::get)
 }
 
-data class IndexResult(val processed: Int, val facesFound: Int, val stoppedBy: WaitReason? = null)
+data class IndexResult(
+    val processed: Int,
+    val facesFound: Int,
+    val stoppedBy: WaitReason? = null,
+    /** The detector or the model itself failed; nothing more was marked as analysed. */
+    val engineFailed: Boolean = false,
+)
+
+/** What analysis is doing, for the People screen. */
+data class FaceIndexStatus(
+    val running: Boolean = false,
+    val pausedBy: WaitReason? = null,
+    val engineFailed: Boolean = false,
+)
+
+private class FaceEngineException(cause: Throwable) : Exception(cause)
 
 /**
  * Detects, filters, embeds and clusters faces in still photos. Videos, video frames, video
@@ -59,59 +82,117 @@ class FaceIndexer(
     private val mutex = Mutex()
     val modelId: String get() = embedder.model.id
 
+    private val mutableStatus = MutableStateFlow(FaceIndexStatus())
+    val status: StateFlow<FaceIndexStatus> = mutableStatus.asStateFlow()
+
     private class Candidate(
         val box: FloatArray,
         val score: Float,
         val embedding: FloatArray,
     )
 
-    suspend fun indexPending(onProgress: suspend (Int) -> Unit = {}): IndexResult = mutex.withLock {
-        withContext(compute) {
-            removeNonStillFacesLocked()
-            var processed = 0
-            var found = 0
-            try {
-                while (true) {
-                    val batch = database.localMedia().needingFaceIndex(modelId, STILL_TYPES, BATCH)
-                    if (batch.isEmpty()) break
-                    for (item in batch) {
-                        currentCoroutineContext().ensureActive()
-                        val current = settings.current()
-                        if (!current.faceGroupingEnabled) return@withContext IndexResult(processed, found)
-                        // Heat, battery saver and low battery pause analysis regardless of other settings.
-                        ConditionEvaluator.blockingReason(
-                            conditions.current(),
-                            ConditionSettings(onlyWhileCharging = current.faceIndexChargingOnly, minimumBatteryPercent = 25),
-                        )?.let { return@withContext IndexResult(processed, found, it) }
-                        found += indexOne(item)
-                        processed++
-                        onProgress(processed)
+    /**
+     * Analyses every photo that hasn't been analysed yet.
+     *
+     * @param userStarted the user asked for it now, so it doesn't wait for a charger.
+     */
+    suspend fun indexPending(userStarted: Boolean = false, onProgress: suspend (Int) -> Unit = {}): IndexResult =
+        mutex.withLock {
+            withContext(compute) {
+                repairLocked()
+                removeNonStillFacesLocked()
+                var processed = 0
+                var found = 0
+                var ungrouped = false
+                var outcome = FaceIndexStatus()
+                mutableStatus.value = FaceIndexStatus(running = true)
+                try {
+                    while (true) {
+                        val batch = database.localMedia().needingFaceIndex(modelId, STILL_TYPES, BATCH)
+                        if (batch.isEmpty()) break
+                        for (item in batch) {
+                            currentCoroutineContext().ensureActive()
+                            val current = settings.current()
+                            if (!current.faceGroupingEnabled) return@withContext IndexResult(processed, found)
+                            val waiting = blockingReason(current, userStarted)
+                            if (waiting != null) {
+                                outcome = FaceIndexStatus(pausedBy = waiting)
+                                return@withContext IndexResult(processed, found, waiting)
+                            }
+                            try {
+                                found += indexOne(item)
+                            } catch (e: FaceEngineException) {
+                                if (!engineResponds()) {
+                                    SafeLog.warn("Face analysis could not run", e.cause)
+                                    outcome = FaceIndexStatus(engineFailed = true)
+                                    return@withContext IndexResult(processed, found, engineFailed = true)
+                                }
+                                // The engines work, so this photo is the problem. It mustn't stall the queue.
+                                store(item, emptyList())
+                            }
+                            ungrouped = true
+                            processed++
+                            onProgress(processed)
+                        }
+                        clusterLocked()
+                        ungrouped = false
                     }
-                    clusterLocked()
+                } finally {
+                    // Faces already found are grouped even when the run is paused or cancelled.
+                    if (ungrouped) withContext(NonCancellable) { clusterLocked() }
+                    detector.close()
+                    embedder.close()
+                    mutableStatus.value = outcome
                 }
-            } finally {
-                detector.close()
-                embedder.close()
+                IndexResult(processed, found)
             }
-            IndexResult(processed, found)
         }
+
+    /** Heat, battery saver and low battery pause analysis however it was started. */
+    private fun blockingReason(current: AppSettings, userStarted: Boolean): WaitReason? = ConditionEvaluator.blockingReason(
+        conditions.current(),
+        ConditionSettings(
+            onlyWhileCharging = current.faceIndexChargingOnly && !userStarted,
+            minimumBatteryPercent = if (userStarted) USER_BATTERY_PERCENT else AUTOMATIC_BATTERY_PERCENT,
+        ),
+    )
+
+    /**
+     * Versions up to 1.2.0 closed the detector after the first run and then marked every later
+     * photo as analysed without looking at it. Photos with no faces are analysed once more;
+     * existing groups, names and corrections stay. Runs once.
+     */
+    suspend fun repair() = mutex.withLock { withContext(compute) { repairLocked() } }
+
+    private suspend fun repairLocked() {
+        if (settings.current().faceIndexRevision >= INDEX_REVISION) return
+        database.localMedia().clearFaceModelsWithoutFaces()
+        settings.update { it.copy(faceIndexRevision = INDEX_REVISION) }
     }
 
+    /** @return the number of faces stored for [item]. */
     private suspend fun indexOne(item: LocalMediaEntity): Int {
-        val candidates = ArrayList<Candidate>()
         // Checked again here, so a video can't be decoded even if one were ever selected.
         val still = FaceSourcePolicy.isEligible(item.kind, item.mimeType) && !FaceSourcePolicy.isVideoUri(item.uri)
-        if (still) {
-            try {
-                frames.photo(item.uri)?.let { bitmap ->
-                    candidates.addAll(analyse(bitmap))
-                    bitmap.recycle()
-                }
-            } catch (_: AppException) {
-                // An undecodable item is marked as analysed so it cannot stall the queue.
-                candidates.clear()
-            }
+        // An undecodable photo is marked as analysed so that it cannot stall the queue.
+        val bitmap = if (still) decode(item.uri) else null
+        val candidates = try {
+            bitmap?.let { analyse(it) }.orEmpty()
+        } finally {
+            bitmap?.recycle()
         }
+        store(item, candidates)
+        return candidates.size
+    }
+
+    private fun decode(uri: String): Bitmap? = try {
+        frames.photo(uri)
+    } catch (e: AppException) {
+        SafeLog.warn("A photo could not be opened for face analysis", e)
+        null
+    }
+
+    private suspend fun store(item: LocalMediaEntity, candidates: List<Candidate>) {
         database.withTransaction {
             // The user may have disabled grouping or erased face data while this ran.
             if (!settings.current().faceGroupingEnabled) return@withTransaction
@@ -128,13 +209,40 @@ class FaceIndexer(
             }
             database.localMedia().setFaceModel(item.mediaKey, modelId)
         }
-        return candidates.size
+    }
+
+    /** A failure in here is the engine's, not yet known to be the photo's. */
+    private inline fun <T> engine(block: () -> T): T = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw FaceEngineException(e)
+    } catch (e: LinkageError) {
+        throw FaceEngineException(e)
+    }
+
+    /** Runs both engines on a blank picture, to tell a broken engine from a troublesome photo. */
+    private suspend fun engineResponds(): Boolean {
+        val side = embedder.model.inputSize
+        val blank = createBitmap(side, side)
+        return try {
+            engine {
+                detector.detect(blank)
+                embedder.embed(listOf(blank))
+            }
+            true
+        } catch (_: FaceEngineException) {
+            false
+        } finally {
+            blank.recycle()
+        }
     }
 
     private suspend fun analyse(bitmap: Bitmap): List<Candidate> {
         val crops = ArrayList<Bitmap>()
         val accepted = ArrayList<Pair<FloatArray, Float>>()
-        for (face in detector.detect(bitmap)) {
+        for (face in engine { detector.detect(bitmap) }) {
             val landmarks = face.landmarks ?: continue
             val crop = FaceCrops.align(bitmap, landmarks)
             val size = FaceAlignment.CROP_SIZE
@@ -160,7 +268,7 @@ class FaceIndexer(
             crops += crop
             accepted += box to quality.score(input)
         }
-        val embeddings = embedder.embed(crops)
+        val embeddings = engine { embedder.embed(crops) }
         crops.forEach(Bitmap::recycle)
         return embeddings.mapIndexed { i, vector -> Candidate(accepted[i].first, accepted[i].second, vector) }
     }
@@ -255,6 +363,11 @@ class FaceIndexer(
 
     companion object {
         private const val BATCH = 20
+        private const val AUTOMATIC_BATTERY_PERCENT = 25
+        private const val USER_BATTERY_PERCENT = 15
+
+        /** Raised when stored results must be looked at again; see [repair]. */
+        const val INDEX_REVISION = 1
         private const val STILL_FRAME = -1L
 
         /** The still-image types the database queries select. */

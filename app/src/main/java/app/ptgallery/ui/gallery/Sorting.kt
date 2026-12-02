@@ -28,6 +28,7 @@ import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.gallery.TimelineGrouping
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.ui.common.Formats
 
 fun MediaSort.apply(items: List<LocalMediaEntity>): List<LocalMediaEntity> =
     sort(items, { it.takenAtMs }, { it.sizeBytes }, { it.displayName }, { it.durationMs }, { it.mediaKey })
@@ -35,6 +36,14 @@ fun MediaSort.apply(items: List<LocalMediaEntity>): List<LocalMediaEntity> =
 /** An order by video length falls back to newest first where there are photos too. */
 fun MediaSort.forItems(items: List<LocalMediaEntity>): MediaSort =
     if (videosOnly && items.any { it.kind != MediaKind.VIDEO }) MediaSort.NEWEST else this
+
+/** Where an item is in a grid sorted this way, for the scroll handle. */
+fun MediaSort.placeOf(item: LocalMediaEntity): String = when (this) {
+    MediaSort.NEWEST, MediaSort.OLDEST -> Formats.monthOf(item.takenAtMs)
+    MediaSort.LARGEST, MediaSort.SMALLEST -> Formats.bytes(item.sizeBytes)
+    MediaSort.NAME_A_TO_Z, MediaSort.NAME_Z_TO_A -> item.displayName.take(1).uppercase()
+    MediaSort.LONGEST, MediaSort.SHORTEST -> Formats.duration(item.durationMs)
+}
 
 val MediaSort.label: String
     get() = when (this) {

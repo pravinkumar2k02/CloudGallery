@@ -29,9 +29,16 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   limit*, not an error. A file whose size can't be determined is never uploaded silently; it's
   listed under *Needs attention*. After you raise the limit, *Re-evaluate skipped files*
   queues the ones that now fit.
+* **Photos and Videos show the whole library:** the files on the phone plus every backup that
+  has no copy on it, each file once. A crossed-out phone marks one you deleted from this phone;
+  a cloud marks one that is only in the backup for another reason (such as from a previous
+  phone). Tiles use a small thumbnail; opening one shows it at once, then downloads and
+  decrypts the original. Selecting them offers *Restore to device* and *Delete only from
+  backup*. They're left out of these tabs while *require authentication to restore* is on.
+* **A scroll handle** appears at the right edge of long grids. Drag it to move through the
+  library; it shows the month (or the size, letter or length, following the sort order).
 * **Your backup doesn't depend on the originals.** Delete a file from the phone and its backup
-  stays: it shows *Backed up · Deleted from device*, with a preview made from the encrypted
-  backup, and *Restore to device*.
+  stays, and can be viewed or restored.
 * **Load from Telegram** brings this phone's index fully up to date: every encrypted index
   with its albums, a check that Telegram still has each file, and encrypted thumbnails for the
   newest items. It never downloads whole photos or videos. It resumes where it stopped.
@@ -41,8 +48,11 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   any point, resume it later, or start again. It never marks an unchecked item as missing.
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
 * **Video player:** full screen, with play/pause in the middle between 10-second buttons.
-  Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. The
-  controls and the system bars hide while playing, and a single tap brings them back.
+  Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. Swipe up or
+  down on the left half for brightness and on the right half for volume. *Audio and subtitles*
+  chooses a sound track or subtitle track, turns subtitles off, or adds an SRT, VTT, ASS or
+  TTML file. The controls and the system bars hide while playing, and a single tap brings them
+  back.
 * **Sorting** on Photos, Videos and album screens: newest, oldest, largest or smallest first,
   or by name, plus longest or shortest where everything is a video. Each of the three keeps its
   own choice, the viewer swipes in the same order, and size sorts show each file's size.
@@ -238,6 +248,9 @@ switch. Android Data Saver is respected.
   delete and rebuild exist. Automatic grouping never moves a face you've placed.
 * Quality filtering uses face size, head pose, landmark visibility and sharpness, because
   ML Kit's face detector reports no confidence score.
+* Analysis starts by itself (it pauses on low battery, heat and battery saver), and *Analyse
+  now* on the People tab starts it at once. Versions up to 1.2.0 stopped finding faces after
+  their first run; 1.3.0 analyses the affected photos again, keeping groups and names.
 * All processing is on the device. Face images aren't stored. Embeddings and names are in
   the encrypted database. Only names and membership, never face data, can go into the
   **encrypted** catalog, and you can turn that off.
@@ -284,7 +297,14 @@ switch. Android Data Saver is respected.
 * The real biometric prompt hasn't been tested with enrolled biometrics.
 * Backups made by 1.0.0 have no embedded thumbnail. Small photos (up to 5 MB) get a preview
   by downloading the whole file when they're shown, and the decrypted copy is deleted
-  straight away. Videos and larger photos show *Load preview* instead.
+  straight away. Videos and larger photos show *Load preview* on the backup screens, and a
+  plain placeholder on Photos and Videos until opened.
+* Videos are played with the phone's own decoders. A sound track in a format the phone lacks
+  (often AC-3 or DTS in MKV files) is listed as unplayable.
+* Albums, search and People cover only files on this phone.
+* The backup screens and an opened backup-only item block screenshots; the Photos and Videos
+  grids don't, even though they include backup thumbnails (unless app lock's screenshot
+  blocking is on).
 * There's no option to keep full-size copies for offline use. Full photos and videos are
   downloaded only when you open or restore them.
 * The user interface is English only; strings aren't yet externalised for translation.
@@ -307,8 +327,23 @@ switch. Android Data Saver is respected.
 
 ## Verification status
 
-Recorded 2026-12-01 on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist
-are in [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
+[DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.3.0** (face grouping fix, brightness and volume swipes, audio and subtitle choice,
+backup-only items on Photos and Videos, and the scroll handle), all 278 JVM tests pass (app
+172, `core-common` 61, `core-crypto` 45). Checked on an Android 16 emulator:
+
+* **Release build, offline.** The face grouping failure was reproduced on the published 1.2.0.
+  A 1.3.0 build installed over it then analysed the photos 1.2.0 had skipped (public-domain
+  NASA portraits); only the viewer changed after that build. The final APK was launched on a
+  fresh install: face grouping, video playback, the track list and an embedded subtitle track.
+* **Fake Telegram.** Deleting files from the phone (one with an identical copy left, which
+  isn't shown twice), opening a backup-only photo and video, fetching thumbnails again after
+  clearing them, restore to device, delete from backup, brightness and volume swipes, the
+  Matroska project's multi-track sample, an added SRT file, and the scroll handle.
+
+Device tests and the full lint run weren't repeated.
 
 For **1.2.0** (new video player, sorting, and a viewer crash fix), all 155 app JVM tests and 61
 `core-common` tests passed before the crash fix, which was checked on the emulator. With the
@@ -341,7 +376,8 @@ checked on one 360×800 dp phone, and the video player at five sizes in tests.
   The release APK was never signed in.
 * Physical phones, TalkBack, a real biometric prompt, and process kill or reboot on a device
   (resume logic is tested on the JVM).
-* Face grouping accuracy: no face photos were used.
+* Face grouping accuracy: tried only on a handful of studio portraits of five people.
+* AC-3, DTS and picture-based subtitles, and any video files besides the samples above.
 * Scale: no test with a large real library or multi-gigabyte videos. Constant-memory
   streaming is tested with 64 MiB of generated data.
 

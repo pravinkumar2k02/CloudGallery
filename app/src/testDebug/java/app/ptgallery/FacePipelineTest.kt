@@ -7,11 +7,14 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import androidx.test.core.app.ApplicationProvider
+import app.ptgallery.common.error.AppError
+import app.ptgallery.common.error.AppException
 import app.ptgallery.common.faces.Embeddings
 import app.ptgallery.common.faces.FaceLandmarks
 import app.ptgallery.common.faces.FaceQualityPolicy
 import app.ptgallery.common.faces.Point
 import app.ptgallery.common.model.MediaKind
+import app.ptgallery.common.model.WaitReason
 import app.ptgallery.data.db.FaceEmbeddingEntity
 import app.ptgallery.data.db.FaceRejectionEntity
 import app.ptgallery.data.db.MediaFaceCrossRef
@@ -75,9 +78,19 @@ class FacePipelineTest {
         }
     }
 
+    /** The whole detector is unusable, as ML Kit is after being closed. */
+    private var detectorBroken = false
+
+    /** One photo the detector chokes on. */
+    private var troublesome: String? = null
+
     private val detector = object : FaceDetectorEngine {
-        override suspend fun detect(upright: Bitmap): List<DetectedFace> =
-            appearances[currentUri].orEmpty().map { identity ->
+        override suspend fun detect(upright: Bitmap): List<DetectedFace> {
+            if (detectorBroken) throw AppException(AppError.Unexpected("FaceDetector"))
+            // The indexer probes a broken engine with a small blank picture.
+            if (upright.width != 800) return emptyList()
+            if (currentUri == troublesome) throw AppException(AppError.Unexpected("FaceDetector"))
+            return appearances[currentUri].orEmpty().map { identity ->
                 identities += identity
                 val x = 100f + identity * 200
                 DetectedFace(
@@ -86,6 +99,7 @@ class FacePipelineTest {
                     0f, 0f, hasNose = true, hasMouth = true,
                 )
             }
+        }
 
         override fun close() = Unit
     }
@@ -95,7 +109,7 @@ class FacePipelineTest {
     private val embedder = object : FaceEmbedder {
         override val model = FaceModelSpec("fake-model", "none", "", 112, 8)
         override fun embed(alignedFaces: List<Bitmap>): List<FloatArray> = alignedFaces.map {
-            val identity = identities.removeFirst()
+            val identity = identities.removeFirstOrNull() ?: 7
             Embeddings.l2Normalize(FloatArray(8) { i -> if (i == identity) 1f else 0.02f * identity })
         }
 
@@ -273,6 +287,58 @@ class FacePipelineTest {
         assertTrue(faces.reclusterPending().isEmpty())
         assertEquals("running it again changes nothing", 0, indexer.removeNonStillFaces())
         assertEquals(after.map { it.mediaKeys }.toSet(), groups().map { it.mediaKeys }.toSet())
+    }
+
+    @Test fun `a broken detector leaves photos to be analysed later`() = runBlocking {
+        detectorBroken = true
+        val failed = indexer.indexPending()
+        assertTrue(failed.engineFailed)
+        assertEquals(0, failed.processed)
+        assertTrue(indexer.status.value.engineFailed)
+        assertEquals(6, app.database.localMedia().needingFaceIndex("fake-model", FaceIndexer.STILL_TYPES, 100).size)
+
+        detectorBroken = false
+        val result = indexer.indexPending()
+        assertFalse(result.engineFailed)
+        assertEquals(6, result.processed)
+        assertEquals(2, groups().size)
+    }
+
+    @Test fun `one troublesome photo does not stall the others`() = runBlocking {
+        troublesome = app.media.uri(keys.last())
+        val result = indexer.indexPending()
+        assertFalse(result.engineFailed)
+        assertEquals(6, result.processed)
+        assertEquals(2, groups().size)
+        assertEquals(0, indexer.indexPending().processed)
+    }
+
+    @Test fun `photos wrongly marked as analysed by older versions are analysed again once`() = runBlocking {
+        // Two photos were analysed properly; the rest were marked without being looked at.
+        val unseen = keys.drop(2)
+        val hidden = unseen.associate { app.media.uri(it) to appearances.remove(app.media.uri(it)).orEmpty() }
+        indexer.indexPending()
+        app.settings.update { it.copy(faceIndexRevision = 0) }
+        appearances.putAll(hidden)
+        assertTrue(app.database.localMedia().needingFaceIndex("fake-model", FaceIndexer.STILL_TYPES, 100).isEmpty())
+        val kept = app.database.faces().refs().map { it.faceId }
+
+        val result = indexer.indexPending()
+
+        assertEquals(unseen.size, result.processed)
+        assertEquals(2, groups().size)
+        assertTrue("faces found before stay", app.database.faces().refs().map { it.faceId }.containsAll(kept))
+        assertEquals(FaceIndexer.INDEX_REVISION, app.settings.current().faceIndexRevision)
+        assertEquals(0, indexer.indexPending().processed)
+    }
+
+    @Test fun `waiting for a charger is reported and the user can start anyway`() = runBlocking {
+        app.settings.update { it.copy(faceIndexChargingOnly = true) }
+        app.conditions.value = app.conditions.value.copy(charging = false, batteryPercent = 80)
+        assertEquals(WaitReason.NOT_CHARGING, indexer.indexPending().stoppedBy)
+        assertEquals(WaitReason.NOT_CHARGING, indexer.status.value.pausedBy)
+        assertEquals(6, indexer.indexPending(userStarted = true).processed)
+        assertEquals(null, indexer.status.value.pausedBy)
     }
 
     @Test fun `embeddings round trip through storage bytes`() {

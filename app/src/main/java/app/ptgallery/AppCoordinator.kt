@@ -77,8 +77,11 @@ class AppCoordinator(
     @OptIn(FlowPreview::class)
     fun start() {
         scope.launch(failures) { restore.get().removeStalePlaintext() }
-        // Idempotent: face data from videos made by older versions is removed.
-        scope.launch(failures) { faces.get().removeNonStillFaces() }
+        // Idempotent: face data left wrong by older versions is put right.
+        scope.launch(failures) {
+            faces.get().repair()
+            faces.get().removeNonStillFaces()
+        }
         scope.launch(failures) {
             settings.settings.map { it.cloudBackupEnabled && it.periodicBackup }.distinctUntilChanged()
                 .collect { scheduler.setPeriodic(it) }

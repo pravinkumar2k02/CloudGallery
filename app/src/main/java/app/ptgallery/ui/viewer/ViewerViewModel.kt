@@ -8,24 +8,37 @@ import app.ptgallery.common.gallery.MediaSort
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.BackupObjectEntity
 import app.ptgallery.data.db.LocalMediaEntity
+import app.ptgallery.data.db.ObjectState
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.restore.RestoreEngine
+import app.ptgallery.ui.gallery.CloudLibrary
 import app.ptgallery.ui.gallery.SmartAlbum
 import app.ptgallery.ui.gallery.apply
+import app.ptgallery.ui.gallery.cloudObjectIdOf
 import app.ptgallery.ui.gallery.forItems
+import app.ptgallery.ui.gallery.isCloudKey
+import app.ptgallery.ui.restore.BackupItemSource
+import app.ptgallery.ui.restore.BrowserServices
+import app.ptgallery.ui.restore.fetchOriginal
+import app.ptgallery.ui.restore.viewerPhase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** The most recent search result order, so the viewer can swipe through it. */
@@ -55,6 +68,9 @@ class ViewerViewModel @Inject constructor(
     private val database: PtgDatabase,
     private val restore: RestoreEngine,
     private val scheduler: BackupScheduler,
+    private val services: BrowserServices,
+    private val backups: BackupItemSource,
+    cloudLibrary: CloudLibrary,
     playlist: ViewerPlaylist,
     settings: SettingsStore,
 ) : ViewModel() {
@@ -78,7 +94,12 @@ class ViewerViewModel @Inject constructor(
         }
     }.distinctUntilChanged()
 
-    private val items = combine(database.localMedia().observeAvailable(), personRefs, order) { all, refs, sort ->
+    /** Only the screens that show cloud-only items let the viewer swipe to them. */
+    private val cloud = (if (scope == "all" || scope == "videos") cloudLibrary.observe() else flowOf(emptyList()))
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
+    private val items = combine(database.localMedia().observeAvailable(), personRefs, order, cloud) { device, refs, sort, only ->
+        val all = device + only
         fun sorted(list: List<LocalMediaEntity>) = sort.forItems(list).apply(list)
         when (scope) {
             "videos" -> sorted(all.filter { it.kind == MediaKind.VIDEO })
@@ -99,6 +120,18 @@ class ViewerViewModel @Inject constructor(
     }
 
     private val detail = current.flatMapLatest { key ->
+        if (isCloudKey(key)) cloudDetail(key) else deviceDetail(key)
+    }
+
+    private fun cloudDetail(key: String): Flow<MediaDetail?> = cloud.map { list ->
+        list.firstOrNull { it.mediaKey == key }?.let { item ->
+            val backup = database.backup().getObject(cloudObjectIdOf(key))
+            val bytes = backup?.let { o -> database.backup().parts(o.objectId).sumOf { it.ciphertextSize } } ?: 0
+            MediaDetail(item, backup, bytes, emptyList(), 0)
+        }
+    }
+
+    private fun deviceDetail(key: String): Flow<MediaDetail?> =
         combine(database.localMedia().observe(key), personRefs, database.faces().observePeople()) { item, refs, people ->
             Triple(item, refs.filter { it.mediaKey == key }, people)
         }.flatMapLatest { (item, refs, people) ->
@@ -113,6 +146,46 @@ class ViewerViewModel @Inject constructor(
                 val names = people.filter { it.personId in ids }.map { it.name?.takeIf(String::isNotBlank) ?: "Unnamed person" }
                 emit(MediaDetail(item, backup, bytes, names, refs.size))
             }
+        }
+
+    private data class CloudControl(val needsConnection: Boolean = false, val cancelled: Boolean = false)
+
+    private val controls = MutableStateFlow(emptyMap<String, CloudControl>())
+
+    private fun backupItem(objectId: String) = backups.observe(
+        database.backup().observeObject(objectId).map { found ->
+            listOfNotNull(found?.takeIf { it.state == ObjectState.COMPLETE })
+        },
+    ).map { it.firstOrNull() }
+
+    fun cloudPage(objectId: String): Flow<CloudPageState> = combine(backupItem(objectId), controls) { item, all ->
+        val control = all[objectId] ?: CloudControl()
+        CloudPageState(item, viewerPhase(item, control.needsConnection, control.cancelled))
+    }.distinctUntilChanged()
+
+    /** A page came to rest. A download the user cancelled isn't started again by itself. */
+    fun openAutomatically(objectId: String) {
+        if (controls.value[objectId]?.cancelled != true) openOriginal(objectId)
+    }
+
+    fun openOriginal(objectId: String, allowOnce: Boolean = false) {
+        viewModelScope.launch {
+            val item = backupItem(objectId).first() ?: return@launch
+            if (!item.needsDownload) return@launch
+            if (!allowOnce && services.engine.mobileConfirmationNeeded()) {
+                controls.update { it + (objectId to CloudControl(needsConnection = true)) }
+                return@launch
+            }
+            controls.update { it - objectId }
+            services.fetchOriginal(objectId, allowOnce)
+        }
+    }
+
+    fun cancelOriginal(objectId: String) {
+        viewModelScope.launch {
+            controls.update { it + (objectId to CloudControl(cancelled = true)) }
+            services.scheduler.cancelOpen(objectId)
+            services.engine.cancelAndDiscard(objectId)
         }
     }
 

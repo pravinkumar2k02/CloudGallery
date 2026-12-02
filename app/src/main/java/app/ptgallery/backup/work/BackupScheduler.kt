@@ -31,7 +31,15 @@ interface BackupScheduler {
     fun setPeriodic(enabled: Boolean)
     fun watchForNewMedia()
     fun restore(allowMobile: Boolean)
-    fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean)
+
+    /**
+     * Schedules face analysis. A run that is already waiting or working is left alone, unless
+     * [replace] asks for it to be restarted with new conditions.
+     */
+    fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean = false)
+
+    /** Analyses now because the user asked, without waiting for a charger or an idle phone. */
+    fun faceIndexNow()
     fun cancelFaceIndex()
     fun cancelUploads()
 
@@ -223,13 +231,22 @@ class WorkManagerBackupScheduler(
         workManager.cancelUniqueWork(openName(objectId))
     }
 
-    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean) {
+    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) {
         val constraints = Constraints.Builder()
             .setRequiresCharging(chargingOnly)
             .setRequiresDeviceIdle(idleOnly)
             .setRequiresBatteryNotLow(true)
             .build()
-        workManager.enqueueUniqueWork(FACES, ExistingWorkPolicy.REPLACE, request<FaceIndexWorker>(constraints))
+        // The app asks again on every media change; replacing would cancel the run each time.
+        val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        workManager.enqueueUniqueWork(FACES, policy, request<FaceIndexWorker>(constraints))
+    }
+
+    override fun faceIndexNow() {
+        val input = workDataOf(KEY_USER_INITIATED to true)
+        workManager.enqueueUniqueWork(
+            FACES, ExistingWorkPolicy.REPLACE, request<FaceIndexWorker>(Constraints.NONE, input = input),
+        )
     }
 
     override fun cancelFaceIndex() {

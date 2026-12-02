@@ -409,9 +409,10 @@ class FaceIndexWorker @AssistedInject constructor(
     private val indexer: FaceIndexer,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        val result = indexer.indexPending()
-        // Blocked by battery or heat: WorkManager retries later with back-off.
-        return if (result.stoppedBy != null && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+        val result = indexer.indexPending(inputData.getBoolean(WorkManagerBackupScheduler.KEY_USER_INITIATED, false))
+        // Blocked by battery or heat, or the engine failed: WorkManager retries later with back-off.
+        val unfinished = result.stoppedBy != null || result.engineFailed
+        return if (unfinished && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
     }
 }
 

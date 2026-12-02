@@ -150,14 +150,13 @@ class RestoreViewerViewModel @Inject constructor(
 
     private suspend fun openWith(allowOnce: Boolean) {
         val current = item.first() ?: return
-        if (current.localUri != null || current.isDownloaded || !current.remote.isUsable) return
+        if (!current.needsDownload) return
         if (!allowOnce && services.engine.mobileConfirmationNeeded()) {
             control.update { it.copy(needsConnection = true) }
             return
         }
         control.value = Control()
-        services.engine.enqueue(listOf(objectId))
-        services.scheduler.openForViewing(objectId, allowOnce)
+        services.fetchOriginal(objectId, allowOnce)
     }
 
     fun cancel() {

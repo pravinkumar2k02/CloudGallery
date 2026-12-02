@@ -158,6 +158,9 @@ private fun galleryCallbacks(viewModel: GalleryViewModel, onOpen: (String) -> Un
         requestAccess = requestAccess,
         pick = pick,
         messageShown = viewModel::messageShown,
+        restore = viewModel::restoreToDevice,
+        needPreview = viewModel::needPreview,
+        brokenPreview = viewModel::brokenPreview,
     )
 }
 
@@ -198,10 +201,10 @@ private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootSta
         composable(Routes.VIDEOS) {
             val viewModel: GalleryViewModel = hiltViewModel()
             val state by viewModel.state.collectAsStateWithLifecycle()
-            val videos = remember(state.items) { state.items.filter { it.kind == MediaKind.VIDEO } }
+            val videos = remember(state.timeline) { state.timeline.filter { it.kind == MediaKind.VIDEO } }
             MediaCollectionScreen(
                 "Videos", state, videos, state.grouping, galleryCallbacks(viewModel) { go(Routes.viewer("videos", it)) },
-                emptyTitle = "No videos", emptyDescription = "Videos on this device appear here.",
+                emptyTitle = "No videos", emptyDescription = "Videos on this device and in your backup appear here.",
                 sort = state.videoSort, onSort = { viewModel.setSort(SortScope.VIDEOS, it) },
                 onGrouping = viewModel::setGrouping,
             )

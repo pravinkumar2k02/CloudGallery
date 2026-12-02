@@ -57,6 +57,10 @@ class GalleryCallbacks(
     val requestAccess: () -> Unit,
     val pick: () -> Unit,
     val messageShown: () -> Unit,
+    /** Saves cloud-only items back to the phone. */
+    val restore: (List<String>) -> Unit = {},
+    val needPreview: (LocalMediaEntity) -> Unit = {},
+    val brokenPreview: (LocalMediaEntity) -> Unit = {},
 )
 
 /**
@@ -107,6 +111,7 @@ fun MediaCollectionScreen(
                     onExclude = callbacks.exclude,
                     onDeleteFromBackup = callbacks.deleteFromBackup,
                     onDeleteFromDevice = callbacks.deleteFromDevice,
+                    onRestore = callbacks.restore,
                 )
             } else {
                 AppTopBar(
@@ -141,6 +146,8 @@ fun MediaCollectionScreen(
                         callbacks.toggleAll,
                         contentPadding = PaddingValues(bottom = 24.dp), header = header, state = gridState,
                         showSize = order == MediaSort.LARGEST || order == MediaSort.SMALLEST,
+                        onNeedPreview = callbacks.needPreview, onBrokenPreview = callbacks.brokenPreview,
+                        scrollLabel = order::placeOf,
                     )
                 }
             }
@@ -190,11 +197,11 @@ fun TimelineScreen(
     MediaCollectionScreen(
         title = "Photos",
         state = state,
-        items = state.items,
+        items = state.timeline,
         grouping = state.grouping,
         callbacks = callbacks,
         emptyTitle = "No photos or videos yet",
-        emptyDescription = "Media on this device will appear here.",
+        emptyDescription = "Media on this device and in your backup will appear here.",
         actions = {
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search") }
             IconButton(onClick = callbacks.pick) { Icon(Icons.Default.AddPhotoAlternate, "Choose photos to add") }

@@ -39,6 +39,12 @@ class BrowserServices @Inject constructor(
     val previews: PreviewLoader,
 )
 
+/** Downloads and decrypts one original into private storage, to be viewed. */
+suspend fun BrowserServices.fetchOriginal(objectId: String, allowOnce: Boolean) {
+    engine.enqueue(listOf(objectId))
+    scheduler.openForViewing(objectId, allowOnce)
+}
+
 /**
  * Selection and actions shared by the backup timeline, albums, people, search results and the
  * recovery scan. The selection survives rotation and process death.

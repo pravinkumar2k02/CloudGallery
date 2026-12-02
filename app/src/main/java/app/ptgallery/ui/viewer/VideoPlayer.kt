@@ -1,9 +1,14 @@
 package app.ptgallery.ui.viewer
 
+import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.LayoutInflater
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
@@ -11,7 +16,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -24,26 +28,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import app.ptgallery.R
+import app.ptgallery.ui.LocalSystemScreens
 import kotlin.math.min
 import kotlinx.coroutines.delay
 
 private const val POSITION_POLL_MS = 400L
 
 /**
- * Plays a local or decrypted video. The position, volume and rotation survive rotation and
- * leaving the screen; the controls hide while playing and a tap brings them back.
+ * Plays a local or decrypted video. The position, track choices and rotation survive rotation
+ * and leaving the screen; the controls hide while playing and a tap brings them back.
+ *
+ * @param brightness shared by the screen's videos, so a swiped level carries from one to the next.
  */
 @OptIn(UnstableApi::class) // PlayerView.videoSurfaceView, used to rotate only the picture.
 @Composable
@@ -51,12 +58,18 @@ fun VideoPlayer(
     uri: Uri,
     modifier: Modifier = Modifier,
     controlInsets: WindowInsets = videoControlInsets(),
+    brightness: VideoBrightness = rememberVideoBrightness(),
     onControlsVisible: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val systemScreens = LocalSystemScreens.current
+    val volume = remember { MediaVolume(context) }
     var position by rememberSaveable(uri.toString()) { mutableLongStateOf(0L) }
-    var volume by rememberSaveable { mutableFloatStateOf(1f) }
     var muted by rememberSaveable { mutableStateOf(false) }
+    var audioChoice by rememberSaveable(uri.toString()) { mutableStateOf<String?>(null) }
+    var subtitleChoice by rememberSaveable(uri.toString()) { mutableStateOf<String?>(null) }
+    var addedSubtitles by rememberSaveable(uri.toString()) { mutableStateOf<String?>(null) }
+    var choosingTracks by rememberSaveable { mutableStateOf(false) }
     var rotation by rememberSaveable(uri.toString()) { mutableIntStateOf(0) }
     var visible by rememberSaveable(uri.toString()) { mutableStateOf(true) }
     var duration by remember(uri) { mutableLongStateOf(0L) }
@@ -70,7 +83,7 @@ fun VideoPlayer(
 
     val player = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
+            setMediaItem(videoItem(context, uri, addedSubtitles))
             seekTo(position)
             prepare()
         }
@@ -120,18 +133,41 @@ fun VideoPlayer(
             delay(POSITION_POLL_MS)
         }
     }
-    SideEffect { player.volume = if (muted) 0f else volume }
+    SideEffect { player.volume = if (muted) 0f else 1f }
+    DisposableEffect(brightness) {
+        brightness.enter()
+        onDispose { brightness.leave() }
+    }
+    LaunchedEffect(player, tracks, audioChoice, subtitleChoice) {
+        val wanted = player.trackSelectionParameters
+            .choose(tracks, C.TRACK_TYPE_AUDIO, audioChoice)
+            .choose(tracks, C.TRACK_TYPE_TEXT, subtitleChoice)
+        if (wanted != player.trackSelectionParameters) player.trackSelectionParameters = wanted
+    }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
+        if (picked != null) {
+            if (subtitleType(displayName(context, picked)) == null) {
+                Toast.makeText(context, "Choose an SRT, VTT, ASS or TTML subtitle file.", Toast.LENGTH_LONG).show()
+            } else {
+                addedSubtitles = picked.toString()
+                subtitleChoice = TrackKeys.ADDED
+                val at = player.currentPosition
+                player.setMediaItem(videoItem(context, uri, addedSubtitles), at)
+                player.prepare()
+            }
+        }
+    }
 
     // With a screen reader, controls that vanish would be unusable, so they stay.
     val touchExploration = remember {
         context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
     }
-    AutoHideControls(visible, playing, dragging, interactions, enabled = !touchExploration) { visible = false }
+    AutoHideControls(visible, playing, dragging, interactions, enabled = !touchExploration && !choosingTracks) {
+        visible = false
+    }
     val report by rememberUpdatedState(onControlsVisible)
     LaunchedEffect(visible) { report(visible) }
     DisposableEffect(Unit) { onDispose { report(true) } }
-
-    val textTracks = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
 
     fun used() {
         interactions++
@@ -157,25 +193,28 @@ fun VideoPlayer(
         },
         seekTo = ::seek,
         skip = { delta -> seek(player.currentPosition + delta) },
-        setVolume = {
-            volume = it
-            muted = false
-            used()
+        level = { which ->
+            when (which) {
+                VideoLevel.VOLUME -> if (muted) 0f else volume.read()
+                VideoLevel.BRIGHTNESS -> brightness.read()
+            }
+        },
+        setLevel = { which, value ->
+            when (which) {
+                VideoLevel.VOLUME -> {
+                    muted = false
+                    volume.write(value)
+                }
+
+                VideoLevel.BRIGHTNESS -> brightness.set(value)
+            }
         },
         toggleMute = {
             muted = !muted
             used()
         },
-        toggleSubtitles = {
-            val parameters = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
-            player.trackSelectionParameters = if (textTracks.any { it.isSelected }) {
-                parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
-            } else {
-                val first = textTracks.firstOrNull()
-                parameters.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).apply {
-                    if (first != null) setOverrideForType(TrackSelectionOverride(first.mediaTrackGroup, 0))
-                }.build()
-            }
+        tracks = {
+            choosingTracks = true
             used()
         },
         rotate = {
@@ -204,10 +243,7 @@ fun VideoPlayer(
             playing = wantsPlay && playback != Player.STATE_ENDED,
             buffering = playback == Player.STATE_BUFFERING,
             ended = playback == Player.STATE_ENDED,
-            volume = volume,
             muted = muted,
-            hasSubtitles = textTracks.isNotEmpty(),
-            subtitlesOn = textTracks.any { it.isSelected },
             error = if (failed) "This video can't be played." else null,
         ),
         actions = actions,
@@ -240,4 +276,50 @@ fun VideoPlayer(
             modifier = surfaceModifier.semantics { contentDescription = "Video player" },
         )
     }
+    if (choosingTracks) {
+        TrackDialog(
+            audio = trackChoices(tracks, C.TRACK_TYPE_AUDIO),
+            subtitles = trackChoices(tracks, C.TRACK_TYPE_TEXT),
+            onAudio = { audioChoice = it },
+            onSubtitles = { subtitleChoice = it },
+            onAddFile = {
+                choosingTracks = false
+                systemScreens.expect()
+                // Subtitle files have no reliable type, so every file is offered and the name checked.
+                subtitlePicker.launch(arrayOf("*/*"))
+            },
+            onDismiss = { choosingTracks = false },
+        )
+    }
 }
+
+/** The video, with the subtitle file the user added, if any. */
+private fun videoItem(context: Context, video: Uri, subtitles: String?): MediaItem {
+    val item = MediaItem.Builder().setUri(video)
+    if (subtitles != null) {
+        val file = subtitles.toUri()
+        val name = displayName(context, file)
+        subtitleType(name)?.let { type ->
+            item.setSubtitleConfigurations(
+                listOf(
+                    MediaItem.SubtitleConfiguration.Builder(file)
+                        .setId(TrackKeys.ADDED_ID)
+                        .setMimeType(type)
+                        .setLabel(name)
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build(),
+                ),
+            )
+        }
+    }
+    return item.build()
+}
+
+private fun displayName(context: Context, file: Uri): String = try {
+    context.contentResolver.query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) cursor.getString(0) else null
+    }
+} catch (_: SecurityException) {
+    // Access to a picked file doesn't outlive the app being closed.
+    null
+} ?: file.lastPathSegment.orEmpty()

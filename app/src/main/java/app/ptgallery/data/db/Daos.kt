@@ -111,6 +111,10 @@ interface LocalMediaDao {
     @Query("UPDATE local_media SET faceModelId = NULL")
     suspend fun clearFaceModels()
 
+    /** Puts photos with no stored faces back in the analysis queue. */
+    @Query("UPDATE local_media SET faceModelId = NULL WHERE mediaKey NOT IN (SELECT mediaKey FROM face_embeddings)")
+    suspend fun clearFaceModelsWithoutFaces()
+
     @Upsert
     suspend fun upsert(items: List<LocalMediaEntity>)
 

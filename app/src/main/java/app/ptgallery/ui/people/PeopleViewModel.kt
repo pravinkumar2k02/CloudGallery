@@ -7,6 +7,7 @@ import app.ptgallery.common.faces.FaceSourcePolicy
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.settings.SettingsStore
+import app.ptgallery.faces.FaceIndexStatus
 import app.ptgallery.faces.FaceIndexer
 import app.ptgallery.faces.PeopleRepository
 import app.ptgallery.faces.PersonSummary
@@ -23,8 +24,9 @@ data class PeopleUiState(
     val loading: Boolean = true,
     val disclosureAccepted: Boolean = false,
     val enabled: Boolean = false,
-    val chargingOnly: Boolean = true,
+    val chargingOnly: Boolean = false,
     val idleOnly: Boolean = false,
+    val analysis: FaceIndexStatus = FaceIndexStatus(),
     val includeInCatalog: Boolean = true,
     val people: List<PersonSummary> = emptyList(),
     val media: Map<String, LocalMediaEntity> = emptyMap(),
@@ -45,13 +47,14 @@ class PeopleViewModel @Inject constructor(
 
     private val message = MutableStateFlow<String?>(null)
 
-    private data class Progress(val indexed: Int, val total: Int, val faces: Int)
+    private data class Progress(val indexed: Int, val total: Int, val faces: Int, val analysis: FaceIndexStatus)
 
     private val progress = combine(
         database.localMedia().observeFaceIndexedCount(indexer.modelId, FaceIndexer.STILL_TYPES),
         database.localMedia().observeFaceEligibleCount(FaceIndexer.STILL_TYPES),
         database.faces().observeFaceCount(),
-    ) { indexed, total, faces -> Progress(indexed, total, faces) }
+        indexer.status,
+    ) { indexed, total, faces, analysis -> Progress(indexed, total, faces, analysis) }
 
     val state: StateFlow<PeopleUiState> = combine(
         settings.settings, repository.observePeople(), database.localMedia().observeAll(), progress, message,
@@ -69,6 +72,7 @@ class PeopleViewModel @Inject constructor(
             indexed = counts.indexed,
             total = counts.total,
             faceCount = counts.faces,
+            analysis = counts.analysis,
             message = text,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleUiState())
@@ -100,9 +104,16 @@ class PeopleViewModel @Inject constructor(
         }
     }
 
+    /** Applies a change the user made, restarting any waiting run with the new conditions. */
     private suspend fun schedule() {
         val current = settings.current()
-        if (current.faceGroupingEnabled) scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly)
+        if (current.faceGroupingEnabled) {
+            scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly, replace = true)
+        }
+    }
+
+    fun analyseNow() = action {
+        if (settings.current().faceGroupingEnabled) scheduler.faceIndexNow()
     }
 
     fun acceptDisclosureAndEnable() = action {

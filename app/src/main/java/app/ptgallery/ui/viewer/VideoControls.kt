@@ -7,7 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -36,7 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Forward10
@@ -45,6 +44,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -70,11 +71,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -84,6 +89,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.ptgallery.ui.common.Formats
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -97,24 +103,27 @@ data class VideoControlsState(
     val playing: Boolean = false,
     val buffering: Boolean = false,
     val ended: Boolean = false,
-    val volume: Float = 1f,
     val muted: Boolean = false,
-    val hasSubtitles: Boolean = false,
-    val subtitlesOn: Boolean = false,
     val error: String? = null,
 )
+
+/** What a swipe up or down changes: brightness on the left half, volume on the right. */
+enum class VideoLevel(val label: String) { BRIGHTNESS("Brightness"), VOLUME("Volume") }
 
 class VideoControlsActions(
     val playPause: () -> Unit,
     val seekTo: (Long) -> Unit,
     val skip: (Long) -> Unit,
-    val setVolume: (Float) -> Unit,
+    /** A level as it is now, from 0 to 1. */
+    val level: (VideoLevel) -> Float,
+    val setLevel: (VideoLevel, Float) -> Unit,
     val toggleMute: () -> Unit,
-    val toggleSubtitles: () -> Unit,
+    /** Opens the choice of audio and subtitle tracks. */
+    val tracks: () -> Unit,
     val rotate: () -> Unit,
     val retry: () -> Unit,
     val tapVideo: () -> Unit,
-    /** A slider is being dragged, so the controls mustn't hide meanwhile. */
+    /** A slider or a level is being dragged, so the controls mustn't hide meanwhile. */
     val dragging: (Boolean) -> Unit,
 )
 
@@ -123,6 +132,16 @@ private const val SKIP_MS = 10_000L
 
 /** After skipping, each further tap on the same side within this time skips again. */
 private const val KEEP_SKIPPING_MS = 700L
+
+/** How long the level bar stays after the finger lifts. */
+private const val LEVEL_LINGER_MS = 800L
+
+/** A swipe over this much of the height goes from nothing to full. */
+private const val FULL_SWIPE = 0.8f
+private const val LEVEL_STEP = 0.1f
+
+/** Swipes starting this close to the top or bottom belong to Android's own gestures. */
+private val EDGE_GUARD = 32.dp
 
 /**
  * Material 3 sliders report accessibility bounds 10 dp wider than they're drawn on each side.
@@ -183,11 +202,14 @@ private class TapSkips(private val doubleTapMs: Long) {
 
 private data class SkipNotice(val forward: Boolean, val seconds: Int, val at: Long)
 
+private data class LevelNotice(val level: VideoLevel, val value: Float, val held: Boolean)
+
 /**
  * The video fills the screen and the controls lie over it: play and pause in the middle with a
- * 10-second button on each side, the seek bar and sound along the bottom. A double tap on
- * either half skips 10 seconds that way, and each further tap 10 more; a single tap shows or
- * hides the controls. No control overlaps another, and all stay clear of the system bars.
+ * 10-second button on each side, the seek bar along the bottom. A swipe up or down changes the
+ * brightness on the left half and the volume on the right. A double tap on either half skips 10
+ * seconds that way, and each further tap 10 more; a single tap shows or hides the controls. No
+ * control overlaps another, and all stay clear of the system bars.
  */
 @Composable
 fun VideoPlayerLayout(
@@ -199,13 +221,14 @@ fun VideoPlayerLayout(
     surface: @Composable (Modifier) -> Unit,
 ) {
     var skipped by remember { mutableStateOf<SkipNotice?>(null) }
+    var level by remember { mutableStateOf<LevelNotice?>(null) }
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
-        val wide = maxWidth > maxHeight
+        val barHeight = minOf(maxHeight * 0.4f, 200.dp)
         Box(Modifier.fillMaxSize().clipToBounds().testTag("video-area")) {
             surface(Modifier.fillMaxSize())
         }
         // Above the video view, which would otherwise swallow touches.
-        VideoGestures(controlsVisible, actions) { skipped = it }
+        VideoGestures(controlsVisible, actions, onSkip = { skipped = it }, onLevel = { level = it })
         SkipFeedback(skipped) { skipped = null }
         if (!controlsVisible && state.buffering && state.error == null) {
             CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
@@ -214,10 +237,12 @@ fun VideoPlayerLayout(
             // A light shade keeps white controls readable over bright pictures. It takes no
             // touches, so taps beside the controls still reach the video.
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))) {
-                if (state.error == null) CenterControls(state, actions, Modifier.align(Alignment.Center))
-                BottomControls(state, actions, wide, controlInsets, Modifier.align(Alignment.BottomCenter))
+                // The middle buttons make way for the level bar while it's up.
+                if (state.error == null && level == null) CenterControls(state, actions, Modifier.align(Alignment.Center))
+                BottomControls(state, actions, controlInsets, Modifier.align(Alignment.BottomCenter))
             }
         }
+        LevelBar(level, barHeight, controlInsets) { level = null }
         state.error?.let { message ->
             Column(
                 Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
@@ -237,6 +262,7 @@ private fun BoxScope.VideoGestures(
     controlsVisible: Boolean,
     actions: VideoControlsActions,
     onSkip: (SkipNotice) -> Unit,
+    onLevel: (LevelNotice) -> Unit,
 ) {
     val doubleTapMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
     val scope = rememberCoroutineScope()
@@ -244,26 +270,76 @@ private fun BoxScope.VideoGestures(
     val pendingToggle = remember { arrayOfNulls<Job>(1) }
     val current by rememberUpdatedState(actions)
     val skip by rememberUpdatedState(onSkip)
+    val show by rememberUpdatedState(onLevel)
+
+    fun step(level: VideoLevel, by: Float): Boolean {
+        val value = (current.level(level) + by).coerceIn(0f, 1f)
+        current.setLevel(level, value)
+        show(LevelNotice(level, value, held = false))
+        return true
+    }
     Box(
         Modifier
             .matchParentSize()
             .pointerInput(taps) {
-                awaitEachGesture {
-                    awaitFirstDown()
-                    // Null when it turns into a swipe, which belongs to the pager.
-                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-                    up.consume()
-                    val forward = up.position.x >= size.width / 2f
+                fun tapped(x: Float, at: Long) {
+                    val forward = x >= size.width / 2f
                     pendingToggle[0]?.cancel()
-                    val steps = taps.tap(up.uptimeMillis, forward)
+                    val steps = taps.tap(at, forward)
                     if (steps > 0) {
                         current.skip(if (forward) SKIP_MS else -SKIP_MS)
-                        skip(SkipNotice(forward, (steps * SKIP_MS / 1000).toInt(), up.uptimeMillis))
+                        skip(SkipNotice(forward, (steps * SKIP_MS / 1000).toInt(), at))
                     } else {
                         // Waits in case this is the first tap of a double tap.
                         pendingToggle[0] = scope.launch {
                             delay(doubleTapMs)
                             current.tapVideo()
+                        }
+                    }
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val guard = EDGE_GUARD.toPx()
+                    val maySwipe = down.position.y > guard && down.position.y < size.height - guard
+                    val side = if (down.position.x < size.width / 2f) VideoLevel.BRIGHTNESS else VideoLevel.VOLUME
+                    var moved = Offset.Zero
+                    var value: Float? = null
+                    try {
+                        while (true) {
+                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            val level = value
+                            if (level == null) {
+                                if (change.isConsumed) break
+                                if (change.changedToUp()) {
+                                    change.consume()
+                                    tapped(change.position.x, change.uptimeMillis)
+                                    break
+                                }
+                                moved += change.positionChange()
+                                if (maySwipe && abs(moved.y) > viewConfiguration.touchSlop && abs(moved.y) > abs(moved.x)) {
+                                    pendingToggle[0]?.cancel()
+                                    current.dragging(true)
+                                    value = current.level(side)
+                                    show(LevelNotice(side, value!!, held = true))
+                                    change.consume()
+                                } else if (abs(moved.x) > viewConfiguration.touchSlop) {
+                                    break // A sideways swipe belongs to the pager.
+                                }
+                            } else {
+                                if (!change.pressed) break
+                                val next = (level - change.positionChange().y / (size.height * FULL_SWIPE)).coerceIn(0f, 1f)
+                                change.consume()
+                                if (next != level) {
+                                    value = next
+                                    current.setLevel(side, next)
+                                    show(LevelNotice(side, next, held = true))
+                                }
+                            }
+                        }
+                    } finally {
+                        value?.let {
+                            show(LevelNotice(side, it, held = false))
+                            current.dragging(false)
                         }
                     }
                 }
@@ -273,9 +349,61 @@ private fun BoxScope.VideoGestures(
                     current.tapVideo()
                     true
                 }
+                // Swipes can't be made with a screen reader, so the same changes are offered as actions.
+                customActions = VideoLevel.entries.flatMap { level ->
+                    val name = level.label.lowercase()
+                    listOf(
+                        CustomAccessibilityAction("Increase $name") { step(level, LEVEL_STEP) },
+                        CustomAccessibilityAction("Decrease $name") { step(level, -LEVEL_STEP) },
+                    )
+                }
             }
             .testTag("video-tap"),
     )
+}
+
+/** An upright bar showing the level being swiped, on the side away from the finger. */
+@Composable
+private fun BoxScope.LevelBar(notice: LevelNotice?, height: Dp, insets: WindowInsets, onDone: () -> Unit) {
+    if (notice == null) return
+    val done by rememberUpdatedState(onDone)
+    LaunchedEffect(notice) {
+        if (!notice.held) {
+            delay(LEVEL_LINGER_MS)
+            done()
+        }
+    }
+    val percent = (notice.value * 100).roundToInt()
+    val icon = when {
+        notice.level == VideoLevel.BRIGHTNESS -> Icons.Default.BrightnessMedium
+        percent == 0 -> Icons.AutoMirrored.Filled.VolumeOff
+        else -> Icons.AutoMirrored.Filled.VolumeUp
+    }
+    Column(
+        Modifier
+            .align(if (notice.level == VideoLevel.BRIGHTNESS) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft)
+            .windowInsetsPadding(insets)
+            .padding(horizontal = 24.dp)
+            .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 14.dp)
+            .width(48.dp)
+            .testTag("video-level")
+            .semantics(mergeDescendants = true) {
+                contentDescription = "${notice.level.label} $percent percent"
+                liveRegion = LiveRegionMode.Polite
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Canvas(Modifier.width(8.dp).height(height)) {
+            val radius = CornerRadius(size.width / 2)
+            drawRoundRect(Color.White.copy(alpha = 0.3f), cornerRadius = radius)
+            val filled = size.height * notice.value
+            drawRoundRect(Color.White, Offset(0f, size.height - filled), Size(size.width, filled), radius)
+        }
+        Text("$percent%", color = Color.White, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+    }
 }
 
 /** Shows how far a double tap has skipped, on the side that was tapped. */
@@ -356,7 +484,6 @@ private fun RoundButton(icon: ImageVector, label: String, tag: String, size: Dp,
 private fun BottomControls(
     state: VideoControlsState,
     actions: VideoControlsActions,
-    wide: Boolean,
     insets: WindowInsets,
     modifier: Modifier,
 ) {
@@ -374,25 +501,22 @@ private fun BottomControls(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VolumeControl(state, actions, Modifier.width(if (wide) 232.dp else 176.dp))
+            SmallButton(
+                if (state.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                if (state.muted) "Unmute" else "Mute",
+                "video-mute", actions.toggleMute,
+            )
             Spacer(Modifier.weight(1f))
-            if (state.hasSubtitles) {
-                SmallButton(
-                    Icons.Default.ClosedCaption,
-                    if (state.subtitlesOn) "Turn subtitles off" else "Turn subtitles on",
-                    "video-subtitles", actions.toggleSubtitles,
-                    tint = if (state.subtitlesOn) Color.White else Color.White.copy(alpha = 0.5f),
-                )
-            }
+            SmallButton(Icons.Default.Subtitles, "Audio and subtitles", "video-tracks", actions.tracks)
             SmallButton(Icons.Default.ScreenRotation, "Rotate video", "video-rotate", actions.rotate)
         }
     }
 }
 
 @Composable
-private fun SmallButton(icon: ImageVector, label: String, tag: String, onClick: () -> Unit, tint: Color = Color.White) {
+private fun SmallButton(icon: ImageVector, label: String, tag: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(48.dp).testTag(tag)) {
-        Icon(icon, contentDescription = label, tint = tint)
+        Icon(icon, contentDescription = label, tint = Color.White)
     }
 }
 
@@ -425,39 +549,6 @@ private fun SeekBar(state: VideoControlsState, actions: VideoControlsActions, mo
         Text(
             Formats.duration(duration), Modifier.testTag("video-duration"), Color.White.copy(alpha = 0.75f),
             style = times, maxLines = 1,
-        )
-    }
-}
-
-/** Changes only the volume. */
-@Composable
-private fun VolumeControl(state: VideoControlsState, actions: VideoControlsActions, modifier: Modifier) {
-    var dragged by remember { mutableStateOf(false) }
-    val level = if (state.muted) 0f else state.volume
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        SmallButton(
-            if (state.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            if (state.muted) "Unmute" else "Mute",
-            "video-mute", actions.toggleMute,
-        )
-        SlimSlider(
-            value = level,
-            onValueChange = {
-                if (!dragged) {
-                    dragged = true
-                    actions.dragging(true)
-                }
-                actions.setVolume(it)
-            },
-            onValueChangeFinished = {
-                dragged = false
-                actions.dragging(false)
-            },
-            modifier = Modifier.weight(1f).padding(horizontal = SLIDER_SIDE_PADDING).heightIn(min = 48.dp)
-                .testTag("video-volume").semantics {
-                    contentDescription = "Volume"
-                    stateDescription = "${(level * 100).roundToInt()} percent"
-                },
         )
     }
 }

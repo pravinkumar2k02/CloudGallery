@@ -25,7 +25,13 @@ import coil.request.ImageRequest
 
 /** Pinch to zoom and pan. Single-finger swipes pass to the pager while not zoomed. */
 @Composable
-fun ZoomableImage(model: Any, description: String, modifier: Modifier = Modifier, onTap: () -> Unit = {}) {
+fun ZoomableImage(
+    model: Any,
+    description: String,
+    modifier: Modifier = Modifier,
+    onLoaded: () -> Unit = {},
+    onTap: () -> Unit = {},
+) {
     var scale by remember(model) { mutableFloatStateOf(1f) }
     var offset by remember(model) { mutableStateOf(Offset.Zero) }
     Box(
@@ -62,6 +68,7 @@ fun ZoomableImage(model: Any, description: String, modifier: Modifier = Modifier
             model = remember(model) { ImageRequest.Builder(context).data(model).size(ZOOM_DECODE_PX).build() },
             contentDescription = description,
             contentScale = ContentScale.Fit,
+            onSuccess = { onLoaded() },
             modifier = Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale
                 scaleY = scale

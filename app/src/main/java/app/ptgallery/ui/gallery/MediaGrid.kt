@@ -23,12 +23,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DoNotDisturbOn
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MobileOff
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
@@ -39,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import app.ptgallery.common.gallery.TimelineGrouper
 import app.ptgallery.common.gallery.TimelineGrouping
 import app.ptgallery.common.model.BackupStatus
+import app.ptgallery.common.model.LocalAvailability
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.ui.common.ErrorText
@@ -82,52 +88,80 @@ fun MediaGrid(
     header: (@Composable () -> Unit)? = null,
     /** Shows each file's size on its tile, for grids sorted by size. */
     showSize: Boolean = false,
+    onNeedPreview: (LocalMediaEntity) -> Unit = {},
+    onBrokenPreview: (LocalMediaEntity) -> Unit = {},
+    /** What the fast scroll handle shows for an item; by default its month. */
+    scrollLabel: (LocalMediaEntity) -> String = { Formats.monthOf(it.takenAtMs) },
 ) {
     val sections = remember(items, grouping) {
         grouping?.let { TimelineGrouper.group(items, it, ZoneId.systemDefault()) { item -> item.takenAtMs } }
     }
     val selecting = selection.isNotEmpty()
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 104.dp),
-        state = state,
-        modifier = modifier.fillMaxSize().testTag("media-grid"),
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        if (header != null) item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
-        if (sections == null) {
-            items(items, key = { it.mediaKey }) {
-                MediaTile(it, it.mediaKey in selection, selecting, showSize, onOpen, onToggle)
-            }
-        } else {
-            sections.forEach { section ->
-                item(key = "s:${section.start}", span = { GridItemSpan(maxLineSpan) }) {
-                    val title = Formats.sectionTitle(section.start, grouping!!)
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                        if (selecting) {
-                            TextButton(onClick = { onToggleAll(section.items.map { it.mediaKey }) }) {
-                                val all = section.items.all { it.mediaKey in selection }
-                                Text(if (all) "Deselect all" else "Select all")
-                            }
-                        }
-                    }
-                }
-                items(section.items, key = { it.mediaKey }) {
-                    MediaTile(it, it.mediaKey in selection, selecting, showSize, onOpen, onToggle)
+    val tile: @Composable (LocalMediaEntity) -> Unit = {
+        MediaTile(it, it.mediaKey in selection, selecting, showSize, onOpen, onToggle, onNeedPreview, onBrokenPreview)
+    }
+    // The item behind each grid position, headings included, so the scroll handle can name it.
+    val positions = remember(items, sections, header != null) {
+        buildList {
+            if (header != null) add(items.firstOrNull())
+            if (sections == null) {
+                addAll(items)
+            } else {
+                sections.forEach {
+                    add(it.items.firstOrNull())
+                    addAll(it.items)
                 }
             }
         }
+    }
+    Box(modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 104.dp),
+            state = state,
+            modifier = Modifier.fillMaxSize().testTag("media-grid"),
+            contentPadding = contentPadding,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            if (header != null) item(key = "header", span = { GridItemSpan(maxLineSpan) }) { header() }
+            if (sections == null) {
+                items(items, key = { it.mediaKey }) { tile(it) }
+            } else {
+                sections.forEach { section ->
+                    item(key = "s:${section.start}", span = { GridItemSpan(maxLineSpan) }) {
+                        val title = Formats.sectionTitle(section.start, grouping!!)
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                            if (selecting) {
+                                TextButton(onClick = { onToggleAll(section.items.map { it.mediaKey }) }) {
+                                    val all = section.items.all { it.mediaKey in selection }
+                                    Text(if (all) "Deselect all" else "Select all")
+                                }
+                            }
+                        }
+                    }
+                    items(section.items, key = { it.mediaKey }) { tile(it) }
+                }
+            }
+        }
+        FastScroller(
+            state, { index -> positions.getOrNull(index)?.let(scrollLabel) },
+            Modifier.matchParentSize().padding(vertical = 8.dp),
+        )
     }
 }
 
 private data class Badge(val icon: ImageVector, val label: String)
 
+/** Cloud-only items carry a symbol and no words: a crossed-out phone if deleted from this one. */
 private fun badgeFor(item: LocalMediaEntity): Badge? = when {
+    item.isCloudOnly && item.availability == LocalAvailability.DELETED ->
+        Badge(Icons.Default.MobileOff, "Deleted from this device, kept in backup")
+
+    item.isCloudOnly -> Badge(Icons.Default.Cloud, "In backup, not on this device")
     item.excluded -> Badge(Icons.Default.Block, "Excluded from backup")
     item.status == BackupStatus.SKIPPED_SIZE_LIMIT -> Badge(Icons.Default.DoNotDisturbOn, ErrorText.status(item.status))
     item.status == BackupStatus.SIZE_UNKNOWN -> Badge(Icons.Default.Warning, ErrorText.status(item.status))
@@ -148,6 +182,8 @@ private fun MediaTile(
     showSize: Boolean,
     onOpen: (LocalMediaEntity) -> Unit,
     onToggle: (String) -> Unit,
+    onNeedPreview: (LocalMediaEntity) -> Unit,
+    onBrokenPreview: (LocalMediaEntity) -> Unit,
 ) {
     val badge = badgeFor(item)
     val description = buildString {
@@ -175,16 +211,27 @@ private fun MediaTile(
             },
     ) {
         val context = LocalContext.current
-        AsyncImage(
-            model = remember(item.uri, item.dateModifiedSec) {
-                ImageRequest.Builder(context).data(item.uri)
-                    .memoryCacheKey("${item.uri}@${item.dateModifiedSec}").size(THUMBNAIL_PX).build()
-            },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize().padding(if (selected) 10.dp else 0.dp)
-                .clip(RoundedCornerShape(if (selected) 12.dp else 0.dp)),
-        )
+        if (item.isCloudOnly && item.uri.isEmpty()) {
+            // The thumbnail is still on its way from the encrypted backup.
+            LaunchedEffect(item.mediaKey) { onNeedPreview(item) }
+            Icon(
+                if (item.kind == MediaKind.VIDEO) Icons.Default.Movie else Icons.Default.Image,
+                contentDescription = null, Modifier.align(Alignment.Center).size(32.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            )
+        } else {
+            AsyncImage(
+                model = remember(item.uri, item.dateModifiedSec) {
+                    ImageRequest.Builder(context).data(item.uri)
+                        .memoryCacheKey("${item.uri}@${item.dateModifiedSec}").size(THUMBNAIL_PX).build()
+                },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = { if (item.isCloudOnly) onBrokenPreview(item) },
+                modifier = Modifier.fillMaxSize().padding(if (selected) 10.dp else 0.dp)
+                    .clip(RoundedCornerShape(if (selected) 12.dp else 0.dp)),
+            )
+        }
         if (item.kind == MediaKind.VIDEO) {
             Row(
                 Modifier.align(Alignment.TopEnd).padding(4.dp).clip(RoundedCornerShape(8.dp)).background(Scrim)

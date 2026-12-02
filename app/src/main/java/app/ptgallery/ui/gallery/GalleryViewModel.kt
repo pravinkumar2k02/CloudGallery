@@ -21,6 +21,8 @@ import app.ptgallery.data.media.MediaScanner
 import app.ptgallery.data.media.MediaSource
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.faces.PeopleRepository
+import app.ptgallery.preview.PreviewLoader
+import app.ptgallery.restore.RestoreEngine
 import app.ptgallery.ui.common.ErrorText
 import app.ptgallery.ui.common.Formats
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -30,6 +32,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -50,8 +53,13 @@ data class GalleryUiState(
     val photoSort: MediaSort = MediaSort.NEWEST,
     val videoSort: MediaSort = MediaSort.NEWEST,
     val albumSort: MediaSort = MediaSort.NEWEST,
+    /** Backups with no copy on this phone; see [cloudOnlyItems]. */
+    val cloud: List<LocalMediaEntity> = emptyList(),
 ) {
-    val selected: List<LocalMediaEntity> get() = items.filter { it.mediaKey in selection }
+    /** Everything the Photos and Videos tabs show: the phone's files and the backups beyond them. */
+    val timeline: List<LocalMediaEntity> by lazy { if (cloud.isEmpty()) items else items + cloud }
+
+    val selected: List<LocalMediaEntity> get() = timeline.filter { it.mediaKey in selection }
 }
 
 /** Screens that remember their own sort order. */
@@ -96,6 +104,9 @@ class GalleryViewModel @Inject constructor(
     private val deleter: DeviceDeleter,
     private val settings: SettingsStore,
     private val coordinator: AppCoordinator,
+    private val previews: PreviewLoader,
+    private val restore: RestoreEngine,
+    cloudLibrary: CloudLibrary,
     people: PeopleRepository,
 ) : ViewModel() {
 
@@ -116,18 +127,65 @@ class GalleryViewModel @Inject constructor(
             .mapValues { it.value.distinct() }
     }
 
+    private var prefetched = emptyList<String>()
+
+    private val cloud = cloudLibrary.observe().onEach(::prefetch)
+
     private val library = combine(
-        database.localMedia().observeAvailable(), database.albums().observe(), settings.settings, names,
-    ) { items, albums, current, personNames ->
+        database.localMedia().observeAvailable(), database.albums().observe(), settings.settings, names, cloud,
+    ) { items, albums, current, personNames, backups ->
         GalleryUiState(
             loading = false, items = items, albums = albums, cloudBackupEnabled = current.cloudBackupEnabled,
             autoBackupBuckets = current.autoBackupBucketIds, people = personNames,
             photoSort = current.photoSort, videoSort = current.videoSort, albumSort = current.albumSort,
+            cloud = backups,
         )
     }
 
+    /** Fetches the newest items' thumbnails before they're scrolled to, so the grid fills quickly. */
+    private suspend fun prefetch(backups: List<LocalMediaEntity>) {
+        // A fixed window: older thumbnails are only fetched when they come into view.
+        val missing = backups.sortedByDescending { it.takenAtMs }.take(PREFETCH).filter { it.uri.isEmpty() }
+            .mapNotNull { it.cloudObjectId }
+        if (missing == prefetched || !settings.current().cloudBackupEnabled) return
+        prefetched = missing
+        if (previews.prefetch(missing)) scheduler.previews()
+    }
+
+    /** A cloud-only tile came on screen without a thumbnail. */
+    fun needPreview(item: LocalMediaEntity) {
+        val objectId = item.cloudObjectId ?: return
+        viewModelScope.launch { if (previews.request(objectId, retryFailureOnce = true)) scheduler.previews() }
+    }
+
+    fun brokenPreview(item: LocalMediaEntity) {
+        val objectId = item.cloudObjectId ?: return
+        viewModelScope.launch { previews.discard(objectId) }
+    }
+
+    /** Saves copies of cloud-only items back to this phone. Only after the user confirms. */
+    fun restoreToDevice(keys: List<String>) {
+        val ids = keys.filter(::isCloudKey).map(::cloudObjectIdOf)
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            val current = settings.current()
+            restore.enqueueExport(ids, current.removeLocationOnExport, current.duplicatePolicy)
+            clearSelection()
+            val waits = restore.mobileConfirmationNeeded()
+            // Without permission for this connection, the work waits for one the settings allow.
+            scheduler.restore(allowMobile = false)
+            say(
+                if (waits) {
+                    "Queued: it starts on Wi-Fi. To use this connection, open Backup, then Restore."
+                } else {
+                    "Restoring ${Formats.counted(ids.size, "item")} to this device"
+                },
+            )
+        }
+    }
+
     val state: StateFlow<GalleryUiState> = combine(library, local, selection, grouping) { base, ui, selected, group ->
-        val known = base.items.mapTo(HashSet()) { it.mediaKey }
+        val known = base.timeline.mapTo(HashSet()) { it.mediaKey }
         base.copy(
             access = ui.access, refreshing = ui.refreshing, message = ui.message,
             selection = selected.filterTo(HashSet()) { it in known },
@@ -252,7 +310,9 @@ class GalleryViewModel @Inject constructor(
 
     fun deleteFromBackup(keys: List<String>) {
         viewModelScope.launch {
-            val ids = database.localMedia().getAll(keys).mapNotNull { it.backupObjectId }
+            val (cloudKeys, localKeys) = keys.partition(::isCloudKey)
+            val ids = database.localMedia().getAll(localKeys).mapNotNull { it.backupObjectId } +
+                copiesOf(cloudKeys.map(::cloudObjectIdOf))
             if (ids.isEmpty()) {
                 say("The selection has no backup to delete")
                 return@launch
@@ -269,6 +329,14 @@ class GalleryViewModel @Inject constructor(
         }
     }
 
+    /** A cloud-only entry stands for every backup of that content, so all of them go with it. */
+    private suspend fun copiesOf(objectIds: List<String>): List<String> {
+        if (objectIds.isEmpty()) return emptyList()
+        val all = database.backup().completeObjects()
+        val chosen = all.filter { it.objectId in objectIds }.mapTo(HashSet()) { it.plaintextSha256 to it.plaintextSize }
+        return all.filter { (it.plaintextSha256 to it.plaintextSize) in chosen }.map { it.objectId }
+    }
+
     suspend fun deleteFromDevice(items: List<LocalMediaEntity>): DeleteStep =
         deleter.delete(items.filter { it.mediaStoreId != 0L }.map { it.uri })
 
@@ -281,5 +349,8 @@ class GalleryViewModel @Inject constructor(
     private companion object {
         const val KEY_SELECTION = "selection"
         const val KEY_GROUPING = "grouping"
+
+        /** About the first dozen screens; the rest are fetched as they come into view. */
+        const val PREFETCH = 200
     }
 }

@@ -66,6 +66,7 @@ import app.ptgallery.faces.FaceView
 import app.ptgallery.faces.PersonSummary
 import app.ptgallery.ui.common.ConfirmDialog
 import app.ptgallery.ui.common.EmptyState
+import app.ptgallery.ui.common.ErrorText
 import app.ptgallery.ui.common.FormColumn
 import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.MessageEffect
@@ -149,6 +150,28 @@ fun FaceDisclosureDialog(onAccept: () -> Unit, onDismiss: () -> Unit) {
     )
 }
 
+/** Says why analysis is or isn't moving, and lets the user start it. */
+@Composable
+private fun AnalysisNote(state: PeopleUiState, onAnalyseNow: () -> Unit) {
+    val analysis = state.analysis
+    val paused = analysis.pausedBy
+    val text = when {
+        analysis.running -> "Analysing now\u2026"
+        analysis.engineFailed -> "Face analysis couldn't run just now. Tap Analyse now to try again."
+        paused != null -> ErrorText.waiting(paused) + "."
+        state.chargingOnly -> "Starts by itself while the phone is charging."
+        state.idleOnly -> "Starts by itself while the phone is idle."
+        else -> null
+    }
+    if (text != null) {
+        Text(
+            text, style = MaterialTheme.typography.bodySmall,
+            color = if (analysis.engineFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+    if (!analysis.running) TextButton(onClick = onAnalyseNow) { Text("Analyse now") }
+}
+
 @Composable
 fun PeopleScreen(
     viewModel: PeopleViewModel,
@@ -212,9 +235,7 @@ fun PeopleScreen(
                                 progress = { if (state.total == 0) 0f else state.indexed / state.total.toFloat() },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             )
-                            if (state.chargingOnly) {
-                                Text("Runs while charging.", style = MaterialTheme.typography.bodySmall)
-                            }
+                            AnalysisNote(state, viewModel::analyseNow)
                         }
                         Text(
                             "Matching isn't perfectly accurate. Open a group to correct it; long-press to merge groups.",

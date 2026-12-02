@@ -65,8 +65,10 @@ data class AppSettings(
 
     val faceDisclosureAccepted: Boolean = false,
     val faceGroupingEnabled: Boolean = false,
-    val faceIndexChargingOnly: Boolean = true,
+    val faceIndexChargingOnly: Boolean = false,
     val faceIndexIdleOnly: Boolean = false,
+    /** Which repair of the stored face index has run; see FaceIndexer.repair. */
+    val faceIndexRevision: Int = 0,
     val includePeopleInCatalog: Boolean = true,
 
     val appLockEnabled: Boolean = false,

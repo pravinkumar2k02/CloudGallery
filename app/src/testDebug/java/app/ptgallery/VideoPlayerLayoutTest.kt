@@ -11,7 +11,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -21,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.percentOffset
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
@@ -30,6 +30,7 @@ import app.ptgallery.ui.viewer.AutoHideControls
 import app.ptgallery.ui.viewer.CONTROLS_TIMEOUT_MS
 import app.ptgallery.ui.viewer.VideoControlsActions
 import app.ptgallery.ui.viewer.VideoControlsState
+import app.ptgallery.ui.viewer.VideoLevel
 import app.ptgallery.ui.viewer.VideoPlayerLayout
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -52,20 +53,26 @@ import org.robolectric.annotation.GraphicsMode
 class VideoPlayerLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val buttons = listOf("video-rewind", "video-play", "video-forward", "video-subtitles", "video-rotate", "video-mute")
-    private val sliders = listOf("video-seek", "video-volume")
+    private val buttons = listOf("video-rewind", "video-play", "video-forward", "video-tracks", "video-rotate", "video-mute")
+    private val sliders = listOf("video-seek")
     private val labels = listOf("video-position", "video-duration")
 
     private class Calls {
         val seeks = ArrayList<Long>()
         val skips = ArrayList<Long>()
-        val volumes = ArrayList<Float>()
+        val levels = HashMap<VideoLevel, Float>()
+        val changed = ArrayList<VideoLevel>()
         val dragging = ArrayList<Boolean>()
         var taps = 0
         var onTap: () -> Unit = {}
         val actions = VideoControlsActions(
-            playPause = {}, seekTo = { seeks += it }, skip = { skips += it }, setVolume = { volumes += it },
-            toggleMute = {}, toggleSubtitles = {}, rotate = {}, retry = {},
+            playPause = {}, seekTo = { seeks += it }, skip = { skips += it },
+            level = { levels[it] ?: 0.5f },
+            setLevel = { which, value ->
+                levels[which] = value
+                changed += which
+            },
+            toggleMute = {}, tracks = {}, rotate = {}, retry = {},
             tapVideo = {
                 taps++
                 onTap()
@@ -75,7 +82,7 @@ class VideoPlayerLayoutTest {
     }
 
     private val state = VideoControlsState(
-        positionMs = 3_600_000, durationMs = 5_400_000, playing = true, volume = 0.5f, hasSubtitles = true,
+        positionMs = 3_600_000, durationMs = 5_400_000, playing = true,
     )
 
     private fun show(insets: WindowInsets, calls: Calls = Calls(), visible: () -> Boolean = { true }) {
@@ -151,7 +158,6 @@ class VideoPlayerLayoutTest {
         assertTrue("10 seconds back is left of play", bounds("video-rewind").right < play.left)
         assertTrue("10 seconds forward is right of play", bounds("video-forward").left > play.right)
         assertTrue("seek bar below the middle buttons", bounds("video-seek").top > play.bottom)
-        compose.onNodeWithTag("video-volume").assertContentDescriptionEquals("Volume")
     }
 
     @Test
@@ -199,7 +205,7 @@ class VideoPlayerLayoutTest {
 
     @Test
     @Config(qualifiers = "w360dp-h640dp-port-mdpi")
-    fun `the seek bar changes only the position and the volume slider only the volume`() {
+    fun `the seek bar changes only the position`() {
         val calls = Calls()
         show(WindowInsets(0.dp, 0.dp, 0.dp, 24.dp), calls)
 
@@ -207,15 +213,52 @@ class VideoPlayerLayoutTest {
         compose.waitForIdle()
         assertEquals(1, calls.seeks.size)
         assertTrue("sought to ${calls.seeks[0]}", calls.seeks[0] in 3_500_000L..4_600_000L)
-        assertTrue(calls.volumes.isEmpty())
-
-        compose.onNodeWithTag("video-volume").performTouchInput { click(percentOffset(0.25f, 0.5f)) }
-        compose.waitForIdle()
-        assertEquals(1, calls.seeks.size)
-        assertTrue("volume ${calls.volumes}", calls.volumes.last() in 0.1f..0.35f)
-        assertEquals("each drag is reported and ended", listOf(true, false, true, false), calls.dragging)
+        assertTrue(calls.changed.isEmpty())
+        assertEquals("each drag is reported and ended", listOf(true, false), calls.dragging)
         compose.mainClock.advanceTimeBy(1_000)
         assertEquals("touches there don't reach the video", 0, calls.taps)
+        assertTrue(calls.skips.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun `swiping up or down changes brightness on the left and volume on the right`() {
+        val calls = Calls()
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 0.dp), calls) { false }
+        val video = compose.onNodeWithTag("video-tap")
+
+        video.performTouchInput { swipe(percentOffset(0.8f, 0.7f), percentOffset(0.8f, 0.3f), 300) }
+        compose.mainClock.advanceTimeBy(100)
+        assertTrue("volume rose to ${calls.levels}", calls.levels.getValue(VideoLevel.VOLUME) > 0.85f)
+        assertTrue(calls.changed.all { it == VideoLevel.VOLUME })
+        compose.onNodeWithTag("video-level").assertExists()
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        compose.onNodeWithTag("video-level").assertDoesNotExist()
+
+        calls.changed.clear()
+        video.performTouchInput { swipe(percentOffset(0.2f, 0.3f), percentOffset(0.2f, 0.7f), 300) }
+        compose.waitForIdle()
+        assertTrue("brightness fell to ${calls.levels}", calls.levels.getValue(VideoLevel.BRIGHTNESS) < 0.15f)
+        assertTrue(calls.changed.all { it == VideoLevel.BRIGHTNESS })
+        assertEquals(listOf(true, false, true, false), calls.dragging)
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("a swipe is not a tap", 0, calls.taps)
+        assertTrue(calls.skips.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun `sideways swipes and swipes from the very edge change nothing`() {
+        val calls = Calls()
+        show(WindowInsets(0.dp, 0.dp, 0.dp, 0.dp), calls) { false }
+        val video = compose.onNodeWithTag("video-tap")
+
+        video.performTouchInput { swipe(percentOffset(0.8f, 0.5f), percentOffset(0.2f, 0.55f), 300) }
+        video.performTouchInput { swipe(percentOffset(0.8f, 0.01f), percentOffset(0.8f, 0.6f), 300) }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertTrue("changed ${calls.levels}", calls.changed.isEmpty())
         assertTrue(calls.skips.isEmpty())
     }
 

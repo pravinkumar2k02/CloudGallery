@@ -81,7 +81,9 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
         scope.launch { harness().restore.runPending(allowMobile) }
     }
 
-    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean) = record("faces")
+    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) = record("faces")
+
+    override fun faceIndexNow() = record("facesNow")
 
     override fun cancelFaceIndex() = record("cancelFaces")
 

@@ -50,6 +50,10 @@ object Formats {
             .format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
     }
 
+    /** Such as "Mar 2026". */
+    fun monthOf(timeMs: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        DateTimeFormatter.ofPattern("LLL yyyy").format(Instant.ofEpochMilli(timeMs).atZone(zone))
+
     fun sectionTitle(start: LocalDate, grouping: TimelineGrouping, today: LocalDate = LocalDate.now()): String =
         when (grouping) {
             TimelineGrouping.DAY -> when (start) {

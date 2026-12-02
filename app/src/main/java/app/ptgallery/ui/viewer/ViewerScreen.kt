@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -22,9 +23,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MobileOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
@@ -55,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import app.ptgallery.common.model.LocalAvailability
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.ui.LocalSystemScreens
@@ -68,6 +73,8 @@ import app.ptgallery.ui.common.MessageEffect
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.gallery.GalleryViewModel
 import app.ptgallery.ui.gallery.ShareIntents
+import app.ptgallery.ui.gallery.cloudObjectId
+import app.ptgallery.ui.gallery.isCloudOnly
 import app.ptgallery.ui.gallery.rememberDeviceDelete
 import coil.compose.AsyncImage
 
@@ -102,12 +109,28 @@ fun ViewerScreen(
     val pages by rememberUpdatedState(state.items)
     val initial = remember { state.items.indexOfFirst { it.mediaKey == viewModel.currentKey }.coerceAtLeast(0) }
     val pager = rememberPagerState(initialPage = initial) { pages.size }
+    var shown by remember { mutableStateOf<LocalMediaEntity?>(null) }
     LaunchedEffect(pager.currentPage, state.items) {
-        state.items.getOrNull(pager.currentPage)?.let { viewModel.onPageChanged(it.mediaKey) }
+        val last = shown
+        if (last != null && state.items.none { it.mediaKey == last.mediaKey }) {
+            // Restoring an item, or deleting it from the phone, gives it a new key and perhaps a
+            // new place in the order: stay with it.
+            val moved = state.items.indexOfFirst { it.isSameAs(last) }
+            if (moved >= 0 && moved != pager.currentPage) {
+                shown = state.items[moved]
+                pager.scrollToPage(moved)
+                return@LaunchedEffect
+            }
+        }
+        state.items.getOrNull(pager.currentPage)?.let {
+            shown = it
+            viewModel.onPageChanged(it.mediaKey)
+        }
     }
     var chrome by rememberSaveable { mutableStateOf(true) }
     var info by rememberSaveable { mutableStateOf(false) }
     val item = state.items.getOrNull(pager.currentPage)
+    val brightness = rememberVideoBrightness()
 
     ImmersiveSystemBars(showBars = chrome || info)
 
@@ -121,11 +144,17 @@ fun ViewerScreen(
         Box(Modifier.fillMaxSize().padding(framePadding)) {
             HorizontalPager(pager, Modifier.fillMaxSize(), key = { pages.getOrNull(it)?.mediaKey ?: it }) { page ->
                 val media = pages.getOrNull(page) ?: return@HorizontalPager
-                if (media.kind == MediaKind.PHOTO) {
+                val backedUpOnly = media.cloudObjectId
+                if (backedUpOnly != null) {
+                    CloudPage(
+                        viewModel, media, backedUpOnly, active = page == pager.settledPage, brightness,
+                        onTap = { chrome = !chrome }, onControlsVisible = { chrome = it },
+                    )
+                } else if (media.kind == MediaKind.PHOTO) {
                     ZoomableImage(media.uri, "Photo taken ${Formats.dateTime(media.takenAtMs)}") { chrome = !chrome }
                 } else if (page == pager.settledPage) {
                     // The viewer's top bar and the system bars follow the video controls.
-                    VideoPlayer(media.uri.toUri()) { chrome = it }
+                    VideoPlayer(media.uri.toUri(), brightness = brightness) { chrome = it }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         AsyncImage(media.uri, contentDescription = null, Modifier.fillMaxSize())
@@ -133,7 +162,9 @@ fun ViewerScreen(
                     }
                 }
             }
-            if (item != null && chrome) {
+            if (item != null && chrome && item.isCloudOnly) {
+                CloudViewerBar(gallery, item, onBack) { info = true }
+            } else if (item != null && chrome) {
                 ViewerBar(viewModel, state, gallery, item, onBack) { info = true }
                 if (item.kind == MediaKind.PHOTO) {
                     val status = if (item.status.hasRemoteCopy) "Backed up, encrypted with AES-256-GCM" else ErrorText.status(item.status)
@@ -151,6 +182,11 @@ fun ViewerScreen(
     }
 }
 
+/** The same photo or video under another key: linked to the same backup, or the same file by name and size. */
+private fun LocalMediaEntity.isSameAs(other: LocalMediaEntity): Boolean =
+    (backupObjectId != null && backupObjectId == other.backupObjectId) ||
+        ((isCloudOnly || other.isCloudOnly) && sizeBytes == other.sizeBytes && displayName == other.displayName)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ViewerBar(
@@ -167,18 +203,8 @@ private fun ViewerBar(
     var menu by remember { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(ViewerConfirm.NONE) }
     val deleteFromDevice = rememberDeviceDelete(gallery::deleteFromDevice, gallery::afterDeviceDelete)
-    TopAppBar(
-        title = {},
-        // A soft fade rather than a solid strip across the picture.
-        modifier = Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent))),
-        // Room for the status bar even while it's hidden, so the bar doesn't jump when it returns.
-        windowInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
-            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color.Transparent, navigationIconContentColor = Color.White,
-            actionIconContentColor = Color.White,
-        ),
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+    ViewerTopBar(
+        onBack,
         actions = {
             IconButton(onClick = { gallery.setFavorite(listOf(item.mediaKey), !item.favorite) }) {
                 Icon(
@@ -245,6 +271,77 @@ private fun ViewerBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ViewerTopBar(onBack: () -> Unit, title: @Composable () -> Unit = {}, actions: @Composable RowScope.() -> Unit) {
+    TopAppBar(
+        title = title,
+        // A soft fade rather than a solid strip across the picture.
+        modifier = Modifier.background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent))),
+        // Room for the status bar even while it's hidden, so the bar doesn't jump when it returns.
+        windowInsets = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent, navigationIconContentColor = Color.White,
+            titleContentColor = Color.White, actionIconContentColor = Color.White,
+        ),
+        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        actions = actions,
+    )
+}
+
+/** For an item that is only in the backup: it can be saved back to the phone or deleted for good. */
+@Composable
+private fun CloudViewerBar(gallery: GalleryViewModel, item: LocalMediaEntity, onBack: () -> Unit, onInfo: () -> Unit) {
+    val openSettings = LocalOpenSettings.current
+    var menu by remember { mutableStateOf(false) }
+    var confirm by rememberSaveable { mutableStateOf(ViewerConfirm.NONE) }
+    var restoring by rememberSaveable { mutableStateOf(false) }
+    ViewerTopBar(
+        onBack,
+        title = {
+            val deleted = item.availability == LocalAvailability.DELETED
+            Icon(
+                if (deleted) Icons.Default.MobileOff else Icons.Default.Cloud,
+                if (deleted) "Deleted from this device, kept in backup" else "In backup, not on this device",
+            )
+        },
+        actions = {
+            IconButton(onClick = { restoring = true }) { Icon(Icons.Default.Download, "Restore to device") }
+            IconButton(onClick = onInfo) { Icon(Icons.Default.Info, "Details") }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More actions") }
+            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("Delete from backup…") },
+                    onClick = { menu = false; confirm = ViewerConfirm.DELETE_BACKUP },
+                )
+                if (openSettings != null) {
+                    DropdownMenuItem(text = { Text("Settings") }, onClick = { menu = false; openSettings() })
+                }
+            }
+        },
+    )
+    if (restoring) {
+        ConfirmDialog(
+            "Restore to this device?",
+            "A copy is downloaded, decrypted and saved to your gallery. Where other apps can see it, it is no " +
+                "longer encrypted.",
+            "Restore",
+            onConfirm = { restoring = false; gallery.restoreToDevice(listOf(item.mediaKey)) },
+            onDismiss = { restoring = false },
+        )
+    }
+    if (confirm == ViewerConfirm.DELETE_BACKUP) {
+        ConfirmDialog(
+            "Delete the only copy?",
+            "This item isn't on this device. Deleting its backup from Telegram removes it permanently.",
+            "Delete permanently",
+            onConfirm = { confirm = ViewerConfirm.NONE; gallery.deleteFromBackup(listOf(item.mediaKey)) },
+            onDismiss = { confirm = ViewerConfirm.NONE },
+        )
+    }
+}
+
 @Composable
 private fun InfoPanel(detail: MediaDetail?) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
@@ -261,6 +358,7 @@ private fun InfoPanel(detail: MediaDetail?) {
         if (item.width > 0) LabelValue("Dimensions", "${item.width} × ${item.height}")
         if (item.kind == MediaKind.VIDEO) LabelValue("Duration", Formats.duration(item.durationMs))
         LabelValue("Folder", item.relativePath.ifBlank { item.bucketName })
+        if (item.isCloudOnly) LabelValue("On this device", "No, shown from the backup")
         SectionTitle("Backup and encryption")
         LabelValue("Status", if (item.excluded) "Excluded from backup" else ErrorText.status(item.status))
         val backup = detail.backup
