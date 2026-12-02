@@ -35,11 +35,28 @@ interface ThumbnailMaker {
 }
 
 /**
- * Thumbnails of backed-up items, kept only in app-private cache storage so that backups whose
- * originals are gone stay visible. Damaged files are removed, and the cache is size-limited.
+ * Thumbnails of backed-up items, kept only in app-private storage so that backups whose
+ * originals are gone show at once. Damaged files are removed, and the store is size-limited.
+ *
+ * @param movedFrom where they used to be kept; what's there is moved over on first use.
  */
-class ThumbnailStore(private val directory: File, private val maxBytes: Long = MAX_CACHE_BYTES) {
+class ThumbnailStore(
+    private val directory: File,
+    private val maxBytes: Long = MAX_BYTES,
+    private val movedFrom: File? = null,
+) {
+    /** The size of everything stored, or -1 until it has been counted. */
+    private var total = -1L
+
+    private val moved by lazy {
+        val old = movedFrom?.takeIf { it.isDirectory } ?: return@lazy
+        directory.mkdirs()
+        old.listFiles().orEmpty().filter { it.extension == "jpg" }.forEach { it.renameTo(File(directory, it.name)) }
+        old.deleteRecursively()
+    }
+
     fun get(objectId: String): File? {
+        moved
         val file = file(objectId) ?: return null
         if (!file.isFile) return null
         if (!isCompleteJpeg(file)) {
@@ -52,14 +69,18 @@ class ThumbnailStore(private val directory: File, private val maxBytes: Long = M
     /** @return the cached file, or null if [jpeg] isn't a usable JPEG or can't be written. */
     @Synchronized
     fun put(objectId: String, jpeg: ByteArray): File? {
+        moved
         val target = file(objectId) ?: return null
         if (!EmbeddedPreview.isJpeg(jpeg) || jpeg.size > MAX_FILE_BYTES) return null
         val temporary = File(directory, "$objectId.tmp")
         return try {
             directory.mkdirs()
             temporary.writeBytes(jpeg)
+            val replaced = if (target.isFile) target.length() else 0
             Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            prune()
+            // Counted once, then kept up to date: listing thousands of files after every write is slow.
+            total = if (total < 0) stored().sumOf { it.length() } else total + jpeg.size - replaced
+            if (total > maxBytes) prune()
             target
         } catch (_: IOException) {
             temporary.delete()
@@ -71,35 +92,47 @@ class ThumbnailStore(private val directory: File, private val maxBytes: Long = M
      * The cached files by object id, from one directory listing. They are checked when shown:
      * one that doesn't decode is discarded and fetched again.
      */
-    fun present(): Map<String, File> = directory.listFiles().orEmpty()
-        .filter { it.extension == "jpg" }
-        .associateBy { it.nameWithoutExtension }
-
-    fun delete(objectId: String) {
-        file(objectId)?.delete()
+    fun present(): Map<String, File> {
+        moved
+        return stored().associateBy { it.nameWithoutExtension }
     }
 
+    @Synchronized
+    fun delete(objectId: String) {
+        moved
+        file(objectId)?.delete()
+        total = -1
+    }
+
+    @Synchronized
     fun clear() {
+        moved
         directory.deleteRecursively()
+        total = -1
     }
 
     /** Removes thumbnails of backups that no longer exist, and unfinished writes. */
     @Synchronized
     fun retainOnly(objectIds: Set<String>) {
+        moved
         directory.listFiles().orEmpty()
             .filter { it.extension != "jpg" || it.nameWithoutExtension !in objectIds }
             .forEach { it.delete() }
+        total = -1
     }
 
+    private fun stored(): List<File> = directory.listFiles().orEmpty().filter { it.extension == "jpg" }
+
+    /** Drops the oldest until there's room to spare. */
     private fun prune() {
-        val files = directory.listFiles().orEmpty().filter { it.extension == "jpg" }
-        var total = files.sumOf { it.length() }
-        if (total <= maxBytes) return
+        val files = stored()
+        var size = files.sumOf { it.length() }
         for (file in files.sortedBy { it.lastModified() }) {
-            total -= file.length()
+            if (size <= maxBytes * 4 / 5) break
+            size -= file.length()
             file.delete()
-            if (total <= maxBytes * 4 / 5) return
         }
+        total = size
     }
 
     /** Object ids are 32 hex characters, which also rules out any path in a file name. */
@@ -119,7 +152,7 @@ class ThumbnailStore(private val directory: File, private val maxBytes: Long = M
     }
 
     private companion object {
-        const val MAX_CACHE_BYTES = 200L * 1024 * 1024
+        const val MAX_BYTES = 500L * 1024 * 1024
         const val MAX_FILE_BYTES = 256 * 1024
         val OBJECT_ID = Regex("[0-9a-f]{32}")
     }

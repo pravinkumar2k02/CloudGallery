@@ -254,20 +254,21 @@ class RestoreWorker @AssistedInject constructor(
     }
 }
 
-/** Downloads one item so it can be viewed; unique per item, so it never runs twice at once. */
+/**
+ * Downloads one item so it can be viewed; unique per item, so it never runs twice at once. It
+ * works quietly, without a notification: the viewer shows the item as soon as it's ready.
+ */
 @HiltWorker
 class OpenWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted parameters: WorkerParameters,
     private val restore: RestoreEngine,
     private val gateway: TelegramGateway,
-    private val notifications: BackupNotifications,
+    private val previews: PreviewLoader,
     private val leases: NetworkLeases,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val objectId = inputData.getString(WorkManagerBackupScheduler.KEY_OBJECT_ID) ?: return Result.success()
-        val text = applicationContext.getString(app.ptgallery.R.string.notification_preparing)
-        tryForeground(notifications.restoreForeground(id, text, null))
         val allowMobile = inputData.getBoolean(WorkManagerBackupScheduler.KEY_ALLOW_MOBILE, false)
         leases.hold(allowMobile) {
             gateway.start()
@@ -275,6 +276,7 @@ class OpenWorker @AssistedInject constructor(
             // The outcome, including any error, is recorded on the restore job the viewer shows.
             restore.restore(objectId, allowMobile)
         }
+        previews.adopt(objectId)
         return Result.success()
     }
 }

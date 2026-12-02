@@ -19,6 +19,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 
@@ -27,6 +28,9 @@ interface NetworkStatusProvider {
 
     /** Emits on every relevant change; may also re-emit the current state periodically. */
     val changes: Flow<NetworkSnapshot>
+
+    /** Emits when the device moves to a different network, even one of the same kind. */
+    val switches: Flow<Unit> get() = emptyFlow()
 }
 
 interface DeviceConditionsProvider {
@@ -73,6 +77,18 @@ class AndroidNetworkStatus(context: Context) : NetworkStatusProvider {
     }
 
     override val changes: Flow<NetworkSnapshot> = merge(callbacks, polling).distinctUntilChanged()
+
+    override val switches: Flow<Unit> = callbackFlow {
+        var current: Network? = null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (current != null && current != network) trySend(Unit)
+                current = network
+            }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        awaitClose { manager.unregisterNetworkCallback(callback) }
+    }
 
     private fun snapshot(capabilities: NetworkCapabilities): NetworkSnapshot {
         // Cellular wins over any other transport (for example a VPN over mobile): fail closed.

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -17,11 +16,11 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -43,7 +43,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.ptgallery.common.model.MediaKind
 import app.ptgallery.data.db.LocalMediaEntity
-import app.ptgallery.data.db.RestoreStatus
 import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.SecureScreen
 import app.ptgallery.ui.restore.BackupItem
@@ -57,15 +56,15 @@ data class CloudPageState(val item: BackupItem? = null, val phase: ViewerPhase =
 class CloudPageActions(
     val retry: () -> Unit,
     val useThisConnection: () -> Unit,
-    val cancel: () -> Unit,
 )
 
 /** Long enough that swiping past an item doesn't start downloading it. */
-private const val SETTLE_MS = 350L
+private const val SETTLE_MS = 200L
 
 /**
  * A backup with no copy on this phone: its thumbnail at once, then the original, downloaded and
- * decrypted into private storage as soon as the page comes to rest.
+ * decrypted into private storage as soon as the page comes to rest. This happens without any
+ * message; words appear only if something needs the user or has gone wrong.
  */
 @Composable
 fun CloudPage(
@@ -82,15 +81,21 @@ fun CloudPage(
     LaunchedEffect(objectId, active) {
         if (active) {
             delay(SETTLE_MS)
-            viewModel.openAutomatically(objectId)
+            viewModel.openOriginal(objectId)
         }
+    }
+    // A long download mustn't be cut short by the screen switching off while the user waits.
+    val view = LocalView.current
+    val loading = active && page.phase is ViewerPhase.Working
+    DisposableEffect(view, loading) {
+        if (loading) view.keepScreenOn = true
+        onDispose { if (loading) view.keepScreenOn = false }
     }
     // As on the backup screens, decrypted backup content isn't captured in screenshots.
     if (active) SecureScreen()
     val actions = CloudPageActions(
         retry = { viewModel.openOriginal(objectId) },
         useThisConnection = { viewModel.openOriginal(objectId, allowOnce = true) },
-        cancel = { viewModel.cancelOriginal(objectId) },
     )
     CloudPageContent(media, page.phase, active, actions, onTap) { video ->
         VideoPlayer(video.toUri(), brightness = brightness, onControlsVisible = onControlsVisible)
@@ -134,12 +139,22 @@ fun CloudPageContent(
                 onLoaded = { sharp = true }, onTap = onTap,
             )
         }
-        if (media.kind == MediaKind.VIDEO && shown != null) {
-            Icon(Icons.Default.PlayCircle, "Video", Modifier.size(56.dp), tint = Color.White)
+        if (media.kind == MediaKind.VIDEO) {
+            if (shown != null) {
+                Icon(Icons.Default.PlayCircle, "Video", Modifier.size(56.dp), tint = Color.White)
+            } else if (active && (phase == ViewerPhase.Loading || phase is ViewerPhase.Working)) {
+                // A video has nothing to show until it has all arrived, so a wordless spinner.
+                CircularProgressIndicator(Modifier.size(48.dp).testTag("cloud-spinner"), color = Color.White)
+            }
         }
-        if (shown == null) Status(phase, actions, Modifier.align(Alignment.BottomCenter))
+        if (phase.needsWords) Status(phase, actions, Modifier.align(Alignment.BottomCenter))
     }
 }
+
+/** Only what the user must act on or know about; loading itself is silent. */
+private val ViewerPhase.needsWords: Boolean
+    get() = this == ViewerPhase.NotFound || this == ViewerPhase.NeedsConnection || this == ViewerPhase.Cancelled ||
+        this is ViewerPhase.Failed || this is ViewerPhase.Unavailable
 
 @Composable
 private fun Status(phase: ViewerPhase, actions: CloudPageActions, modifier: Modifier) {
@@ -150,25 +165,8 @@ private fun Status(phase: ViewerPhase, actions: CloudPageActions, modifier: Modi
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when (phase) {
-            ViewerPhase.Loading -> Message("Opening…")
+            ViewerPhase.Loading, is ViewerPhase.Working -> Unit
             ViewerPhase.NotFound -> Message("This item is no longer in the backup.")
-            is ViewerPhase.Working -> {
-                val percent = phase.percent
-                Message(
-                    when (phase.status) {
-                        RestoreStatus.QUEUED -> "Waiting to load the original"
-                        RestoreStatus.DOWNLOADING -> "Loading the original" + (percent?.let { " $it%" } ?: "…")
-                        RestoreStatus.VERIFYING -> "Checking the original"
-                        else -> "Decrypting the original"
-                    },
-                )
-                if (percent != null && phase.status == RestoreStatus.DOWNLOADING) {
-                    LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.width(200.dp))
-                } else {
-                    LinearProgressIndicator(Modifier.width(200.dp))
-                }
-                TextButton(onClick = actions.cancel, Modifier.testTag("cloud-cancel")) { Text("Cancel", color = Color.White) }
-            }
 
             ViewerPhase.NeedsConnection -> {
                 Message("Your network settings don't allow downloading on this connection.")

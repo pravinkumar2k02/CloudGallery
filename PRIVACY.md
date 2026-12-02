@@ -6,8 +6,9 @@ Google. There is no developer server: the app talks only to Telegram, using your
 ## What stays on your phone
 
 * Your original photos and videos. Backup never changes or deletes them.
-* Thumbnails of files on the phone are held in memory. Thumbnails of backed-up items that
-  aren't on the phone are decrypted from your backup into the app's private cache.
+* Small thumbnails of backed-up items are kept in the app's private storage (at most 500 MB,
+  left out of Android backups) until their backup is deleted, so that they show at once. Each
+  is made from the file on your phone, or decrypted from your backup if the file isn't there.
 * Items you open or restore are kept, decrypted, in the app's private cache for up to 24
   hours, or until you clear them. Android may delete cache files sooner.
 * Face data, from still photos only; videos are never analysed. Face images are never saved.

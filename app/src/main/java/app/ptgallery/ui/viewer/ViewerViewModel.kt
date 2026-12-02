@@ -148,9 +148,8 @@ class ViewerViewModel @Inject constructor(
             }
         }
 
-    private data class CloudControl(val needsConnection: Boolean = false, val cancelled: Boolean = false)
-
-    private val controls = MutableStateFlow(emptyMap<String, CloudControl>())
+    /** Items that wait for the user to allow this connection once. */
+    private val askConnection = MutableStateFlow(emptySet<String>())
 
     private fun backupItem(objectId: String) = backups.observe(
         database.backup().observeObject(objectId).map { found ->
@@ -158,34 +157,21 @@ class ViewerViewModel @Inject constructor(
         },
     ).map { it.firstOrNull() }
 
-    fun cloudPage(objectId: String): Flow<CloudPageState> = combine(backupItem(objectId), controls) { item, all ->
-        val control = all[objectId] ?: CloudControl()
-        CloudPageState(item, viewerPhase(item, control.needsConnection, control.cancelled))
+    fun cloudPage(objectId: String): Flow<CloudPageState> = combine(backupItem(objectId), askConnection) { item, asking ->
+        CloudPageState(item, viewerPhase(item, objectId in asking, cancelled = false))
     }.distinctUntilChanged()
 
-    /** A page came to rest. A download the user cancelled isn't started again by itself. */
-    fun openAutomatically(objectId: String) {
-        if (controls.value[objectId]?.cancelled != true) openOriginal(objectId)
-    }
-
+    /** Fetches the original if it isn't at hand; also "Retry". */
     fun openOriginal(objectId: String, allowOnce: Boolean = false) {
         viewModelScope.launch {
             val item = backupItem(objectId).first() ?: return@launch
             if (!item.needsDownload) return@launch
             if (!allowOnce && services.engine.mobileConfirmationNeeded()) {
-                controls.update { it + (objectId to CloudControl(needsConnection = true)) }
+                askConnection.update { it + objectId }
                 return@launch
             }
-            controls.update { it - objectId }
+            askConnection.update { it - objectId }
             services.fetchOriginal(objectId, allowOnce)
-        }
-    }
-
-    fun cancelOriginal(objectId: String) {
-        viewModelScope.launch {
-            controls.update { it + (objectId to CloudControl(cancelled = true)) }
-            services.scheduler.cancelOpen(objectId)
-            services.engine.cancelAndDiscard(objectId)
         }
     }
 

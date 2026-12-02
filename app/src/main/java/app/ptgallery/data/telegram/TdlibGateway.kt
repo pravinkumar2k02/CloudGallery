@@ -140,6 +140,10 @@ class TdlibGateway(
         val uploadedBytes = ConcurrentHashMap<Int, MutableStateFlow<Long>>()
 
         @Volatile var parametersApplied = false
+
+        val announcer = NetworkAnnouncer { network ->
+            withTimeoutOrNull(NETWORK_ACK_TIMEOUT_MS) { client.setNetworkType(networkType(network)) } is TdlResult.Success
+        }
     }
 
     private val lifecycle = Mutex()
@@ -685,28 +689,25 @@ class TdlibGateway(
         session?.let { sendNetworkType(it) }
     }
 
+    override suspend fun reconnect(network: GatewayNetwork) {
+        this.network = network
+        session?.let { sendNetworkType(it, again = true) }
+    }
+
     /**
      * Until it has its parameters TDLib holds this request unanswered, so waiting for the reply
      * then would block forever (for example while API credentials are still missing). Once the
      * parameters are in place the reply is awaited, briefly, so that taking the client offline
      * takes effect before a transfer is cancelled.
      */
-    private suspend fun sendNetworkType(current: Session) {
+    private suspend fun sendNetworkType(current: Session, again: Boolean = false) {
         if (current.parametersApplied) {
-            withTimeoutOrNull(NETWORK_ACK_TIMEOUT_MS) { current.client.setNetworkType(networkType(network)) }
+            current.announcer.announce({ network }, again)
         } else {
             current.scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 current.client.setNetworkType(networkType(network))
             }
         }
-    }
-
-    private fun networkType(value: GatewayNetwork) = when (value) {
-        GatewayNetwork.NONE -> NetworkTypeNone()
-        GatewayNetwork.WIFI -> NetworkTypeWiFi()
-        GatewayNetwork.MOBILE -> NetworkTypeMobile()
-        GatewayNetwork.MOBILE_ROAMING -> NetworkTypeMobileRoaming()
-        GatewayNetwork.OTHER -> NetworkTypeOther()
     }
 
     private companion object {
@@ -718,4 +719,12 @@ class TdlibGateway(
         const val DELETE_BATCH = 100
         const val NETWORK_ACK_TIMEOUT_MS = 3_000L
     }
+}
+
+private fun networkType(value: GatewayNetwork) = when (value) {
+    GatewayNetwork.NONE -> NetworkTypeNone()
+    GatewayNetwork.WIFI -> NetworkTypeWiFi()
+    GatewayNetwork.MOBILE -> NetworkTypeMobile()
+    GatewayNetwork.MOBILE_ROAMING -> NetworkTypeMobileRoaming()
+    GatewayNetwork.OTHER -> NetworkTypeOther()
 }

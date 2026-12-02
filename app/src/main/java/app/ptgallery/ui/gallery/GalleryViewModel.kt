@@ -127,7 +127,7 @@ class GalleryViewModel @Inject constructor(
             .mapValues { it.value.distinct() }
     }
 
-    private var prefetched = emptyList<String>()
+    private var prefetched = emptySet<String>()
 
     private val cloud = cloudLibrary.observe().onEach(::prefetch)
 
@@ -142,14 +142,19 @@ class GalleryViewModel @Inject constructor(
         )
     }
 
-    /** Fetches the newest items' thumbnails before they're scrolled to, so the grid fills quickly. */
+    /**
+     * Fetches missing thumbnails before they're scrolled to: the newest items first on any allowed
+     * connection, and the rest of them on unmetered Wi-Fi.
+     */
     private suspend fun prefetch(backups: List<LocalMediaEntity>) {
-        // A fixed window: older thumbnails are only fetched when they come into view.
-        val missing = backups.sortedByDescending { it.takenAtMs }.take(PREFETCH).filter { it.uri.isEmpty() }
-            .mapNotNull { it.cloudObjectId }
-        if (missing == prefetched || !settings.current().cloudBackupEnabled) return
-        prefetched = missing
-        if (previews.prefetch(missing)) scheduler.previews()
+        val keys = backups.mapTo(HashSet()) { it.mediaKey }
+        if (keys == prefetched || !settings.current().cloudBackupEnabled) return
+        prefetched = keys
+        val newestFirst = backups.sortedByDescending { it.takenAtMs }
+        fun missing(list: List<LocalMediaEntity>) = list.filter { it.uri.isEmpty() }.mapNotNull { it.cloudObjectId }
+        if (previews.prefetch(missing(newestFirst.take(PREFETCH)), missing(newestFirst.drop(PREFETCH)))) {
+            scheduler.previews()
+        }
     }
 
     /** A cloud-only tile came on screen without a thumbnail. */
@@ -350,7 +355,7 @@ class GalleryViewModel @Inject constructor(
         const val KEY_SELECTION = "selection"
         const val KEY_GROUPING = "grouping"
 
-        /** About the first dozen screens; the rest are fetched as they come into view. */
+        /** About the first dozen screens, fetched ahead even on mobile data if that's allowed. */
         const val PREFETCH = 200
     }
 }

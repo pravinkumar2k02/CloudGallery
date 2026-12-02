@@ -136,4 +136,7 @@ interface TelegramGateway {
 
     /** Tells the client which network it may use. NONE stops all Telegram traffic immediately. */
     suspend fun setNetwork(network: GatewayNetwork)
+
+    /** The device moved to another network: connections are reopened even if its kind is the same. */
+    suspend fun reconnect(network: GatewayNetwork) = setNetwork(network)
 }

@@ -77,6 +77,7 @@ class BackgroundNetworkTest {
                 Dispatchers.Default, { 1L },
             )
         },
+        Lazy { device.previews },
     )
 
     private suspend fun awaitNetwork(device: Harness, expected: GatewayNetwork) = withTimeout(10_000) {

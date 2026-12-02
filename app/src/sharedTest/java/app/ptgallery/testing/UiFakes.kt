@@ -103,7 +103,10 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
 
     override suspend fun openForViewing(objectId: String, allowOnce: Boolean) {
         record("open:$objectId")
-        scope.launch { harness().restore.restore(objectId, allowOnce) }
+        scope.launch {
+            harness().restore.restore(objectId, allowOnce)
+            harness().previews.adopt(objectId)
+        }
     }
 
     override fun cancelOpen(objectId: String) = record("cancelOpen:$objectId")

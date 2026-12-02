@@ -55,6 +55,26 @@ interface BackupScheduler {
     fun cancelOpen(objectId: String)
 }
 
+/** What WorkManager says about one queued or running piece of work. */
+data class ScheduledRun(val state: WorkInfo.State, val attempts: Int, val constraints: Constraints)
+
+/**
+ * Whether to schedule another preview run. A run that is about to start is left alone: replacing
+ * it for every tile that scrolls into view would keep restarting it.
+ *
+ * @return how to schedule it, or null if there's nothing to do.
+ */
+fun previewPolicy(runs: List<ScheduledRun>, wanted: Constraints): ExistingWorkPolicy? {
+    val running = runs.any { it.state == WorkInfo.State.RUNNING }
+    val waiting = runs.filter { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
+    return when {
+        running -> if (waiting.isEmpty()) ExistingWorkPolicy.APPEND_OR_REPLACE else null
+        waiting.any { it.attempts == 0 && it.constraints == wanted } -> null
+        // Nothing queued, backing off after an interruption, or waiting under old conditions.
+        else -> ExistingWorkPolicy.REPLACE
+    }
+}
+
 object WorkConstraints {
     /**
      * Network constraints only narrow when work is started. The engine re-checks the real
@@ -215,16 +235,22 @@ class WorkManagerBackupScheduler(
     }
 
     override suspend fun previews() {
-        val policy = policyFor(PREVIEWS) ?: return
         val constraints = WorkConstraints.forDownload(settings.current(), allowOnce = false)
+        val runs = workManager.getWorkInfosForUniqueWorkFlow(PREVIEWS).first()
+            .map { ScheduledRun(it.state, it.runAttemptCount, it.constraints) }
+        val policy = previewPolicy(runs, constraints) ?: return
         workManager.enqueueUniqueWork(PREVIEWS, policy, request<PreviewWorker>(constraints))
     }
 
     override suspend fun openForViewing(objectId: String, allowOnce: Boolean) {
         val constraints = WorkConstraints.forDownload(settings.current(), allowOnce)
         val input = workDataOf(KEY_OBJECT_ID to objectId, KEY_ALLOW_MOBILE to allowOnce)
-        // REPLACE: a new request may carry a permission the waiting one didn't have.
-        workManager.enqueueUniqueWork(openName(objectId), ExistingWorkPolicy.REPLACE, request<OpenWorker>(constraints, input = input))
+        val running = workManager.getWorkInfosForUniqueWorkFlow(openName(objectId)).first()
+            .any { it.state == WorkInfo.State.RUNNING }
+        // A download already under way carries on. Otherwise it is replaced, because a new request
+        // may carry a permission the waiting one didn't have.
+        val policy = if (running && !allowOnce) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.REPLACE
+        workManager.enqueueUniqueWork(openName(objectId), policy, request<OpenWorker>(constraints, input = input))
     }
 
     override fun cancelOpen(objectId: String) {

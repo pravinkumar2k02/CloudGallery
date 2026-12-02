@@ -27,6 +27,7 @@ import app.ptgallery.data.network.toGatewayNetwork
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.faces.FaceIndexer
+import app.ptgallery.preview.PreviewLoader
 import app.ptgallery.restore.RestoreEngine
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -61,6 +62,7 @@ class AppCoordinator(
     private val restore: Lazy<RestoreEngine>,
     private val leases: NetworkLeases,
     private val faces: Lazy<FaceIndexer>,
+    private val previews: Lazy<PreviewLoader>,
 ) {
     private val foreground = MutableStateFlow(false)
     private val mediaChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -96,6 +98,17 @@ class AppCoordinator(
             ) { snapshot, current, visible, busy, held ->
                 if (busy) null else targetNetwork(snapshot, current, visible, held)
             }.distinctUntilChanged().collect { target -> target?.let { gateway.get().setNetwork(it) } }
+        }
+
+        // Connections left on a previous network would otherwise linger until they time out.
+        scope.launch(failures) {
+            network.switches.collect {
+                if (!engine.get().isRunning.value) {
+                    gateway.get().reconnect(
+                        targetNetwork(network.current(), settings.current(), foreground.value, leases.active.value),
+                    )
+                }
+            }
         }
 
         // Wake the queue as soon as the network or the settings allow uploading again.
@@ -145,6 +158,8 @@ class AppCoordinator(
             SafeLog.warn("Media scan failed: ${e.error.code}")
             return
         }
+        // While originals are still here, so deleting one later shows its backup at once.
+        scope.launch(failures) { previews.get().keepFromDevice() }
         val current = settings.current()
         if (current.cloudBackupEnabled && current.autoBackupNewMedia && repository.get().enqueueEligible() > 0) {
             scheduler.upload(userInitiated = false)

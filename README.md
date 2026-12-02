@@ -4,11 +4,10 @@ An Android photo and video gallery that backs up to **your own Telegram account*
 every file on the device first. Face grouping, if turned on, runs entirely on the device.
 Version 1.0.0 was called *Private Telegram Gallery*. 1.1.0 installs over it and keeps its data.
 
-> **Status: working prototype, not audited.** Backup, restore, encryption and policy logic
-> are covered by automated tests against a fake Telegram. **Sign-in, upload and download
-> against real Telegram have not been tested** (the development network blocks Telegram).
-> Test with unimportant files first, and never make this the only copy of anything.
-> See [Verification status](#verification-status).
+> **Status: not audited.** Backup, restore, encryption and policy logic are covered by
+> automated tests against a fake Telegram. The owner uses the app on an Android phone; the
+> development network blocks Telegram, so it isn't tested against real Telegram there.
+> Never make this the only copy of anything. See [Verification status](#verification-status).
 
 Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 [PRIVACY](PRIVACY.md) · [TELEGRAM_SETUP](TELEGRAM_SETUP.md) ·
@@ -32,9 +31,15 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 * **Photos and Videos show the whole library:** the files on the phone plus every backup that
   has no copy on it, each file once. A crossed-out phone marks one you deleted from this phone;
   a cloud marks one that is only in the backup for another reason (such as from a previous
-  phone). Tiles use a small thumbnail; opening one shows it at once, then downloads and
-  decrypts the original. Selecting them offers *Restore to device* and *Delete only from
-  backup*. They're left out of these tabs while *require authentication to restore* is on.
+  phone). Opening one shows its thumbnail at once, then quietly downloads and decrypts the
+  original; words appear only if the connection needs your permission or something fails.
+  Selecting them offers *Restore to device* and *Delete only from backup*. They're left out of
+  these tabs while *require authentication to restore* is on.
+* **Thumbnails are kept ready.** While a backed-up file is still on the phone, its thumbnail is
+  made from that file, so deleting it later shows it at once. Missing ones are fetched from
+  the encrypted backup four at a time: the newest 200 on any connection your settings allow,
+  the rest on unmetered Wi-Fi, and whatever you scroll to first. They're kept in private app
+  storage (at most 500 MB) until their backup is deleted.
 * **A scroll handle** appears at the right edge of long grids. Drag it to move through the
   library; it shows the month (or the size, letter or length, following the sort order).
 * **Your backup doesn't depend on the originals.** Delete a file from the phone and its backup
@@ -329,6 +334,11 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.3.1** (faster previews of backup-only items and silent opening), all 290 JVM tests
+pass (app 184, `core-common` 61, `core-crypto` 45). The changed behaviour was checked on an
+Android 16 emulator with the fake Telegram, and the release APK was launched there offline.
+Load times against real Telegram haven't been measured.
 
 For **1.3.0** (face grouping fix, brightness and volume swipes, audio and subtitle choice,
 backup-only items on Photos and Videos, and the scroll handle), all 278 JVM tests pass (app

@@ -101,9 +101,14 @@ class AppDirectories(context: Context) {
     val telegramDatabase = File(context.noBackupFilesDir, "tdlib")
     val telegramFiles = File(context.cacheDir, "tdlib-files")
 
-    /** Decrypted previews and thumbnails: private cache, which Android may clear at any time. */
+    /** Decrypted items opened for viewing: private cache, which Android may clear at any time. */
     val previews = File(context.cacheDir, "previews")
-    val thumbnails = File(context.cacheDir, "thumbnails")
+
+    /** Small thumbnails of backups, kept until their backup is deleted so that they show at once. */
+    val thumbnails = File(context.noBackupFilesDir, "thumbnails")
+
+    /** Where versions up to 1.3.0 kept thumbnails. */
+    val cachedThumbnails = File(context.cacheDir, "thumbnails")
     val settings = File(context.filesDir, "datastore/settings.preferences_pb")
 }
 
@@ -255,7 +260,8 @@ object AppModule {
     @Provides @Singleton fun networkLeases() = NetworkLeases()
 
     @Provides @Singleton
-    fun thumbnailStore(directories: AppDirectories) = ThumbnailStore(directories.thumbnails)
+    fun thumbnailStore(directories: AppDirectories) =
+        ThumbnailStore(directories.thumbnails, movedFrom = directories.cachedThumbnails)
 
     @Provides @Singleton
     fun thumbnailMaker(@ApplicationContext context: Context): ThumbnailMaker =
@@ -406,9 +412,10 @@ object AppModule {
         restore: Lazy<RestoreEngine>,
         leases: NetworkLeases,
         faces: Lazy<FaceIndexer>,
+        previews: Lazy<PreviewLoader>,
     ) = AppCoordinator(
         context, scope, settings, network, media, scheduler, gateway, engine, database, repository, scanner,
-        maintenance, restore, leases, faces,
+        maintenance, restore, leases, faces, previews,
     )
 
     private const val WRAPPING_KEY_ALIAS = "ptg_wrap_v1"

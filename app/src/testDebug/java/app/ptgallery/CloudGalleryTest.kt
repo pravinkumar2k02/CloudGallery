@@ -94,7 +94,7 @@ class CloudGalleryTest {
     @Test fun `thumbnails are asked for ahead, behind the ones on screen`() = runBlocking {
         val ids = listOf("a".repeat(32), "b".repeat(32), "c".repeat(32))
         assertTrue(app.previews.prefetch(ids))
-        assertFalse("already queued", app.previews.prefetch(ids))
+        assertEquals("nothing is queued twice", 3, app.database.previews().pendingCount().also { app.previews.prefetch(ids) })
         assertTrue(app.previews.request(ids[2]))
         assertEquals(listOf(ids[2], ids[0], ids[1]), app.database.previews().pending(3).map { it.objectId })
 

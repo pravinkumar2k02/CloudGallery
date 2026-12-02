@@ -586,6 +586,12 @@ interface PreviewDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfAbsent(job: PreviewJobEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIfAbsent(jobs: List<PreviewJobEntity>)
+
+    @Query("SELECT objectId FROM preview_jobs")
+    suspend fun objectIds(): List<String>
+
     @Query("SELECT * FROM preview_jobs WHERE objectId = :objectId")
     suspend fun get(objectId: String): PreviewJobEntity?
 

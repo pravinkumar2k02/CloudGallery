@@ -19,12 +19,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transform
 
 private const val CLOUD_PREFIX = "cloud:"
 
@@ -39,6 +41,7 @@ fun isCloudKey(key: String): Boolean = key.startsWith(CLOUD_PREFIX)
 fun cloudObjectIdOf(key: String): String = key.removePrefix(CLOUD_PREFIX)
 
 private const val SAME_MOMENT_MS = 2_000L
+private const val UPDATE_GAP_MS = 200L
 
 /**
  * The backups that nothing on this phone already stands for, one entry per distinct content, so
@@ -150,5 +153,11 @@ class CloudLibrary @Inject constructor(
             val cached = thumbnails.present()
             cloudOnlyItems(backups, media, { id -> cached[id]?.let { Uri.fromFile(it).toString() } }, ::describe)
         }
-    }.conflate().distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.conflate()
+        .transform {
+            emit(it)
+            // Thumbnails arrive in quick succession; the grid needn't be rebuilt for each one.
+            delay(UPDATE_GAP_MS)
+        }
+        .distinctUntilChanged().flowOn(Dispatchers.IO)
 }

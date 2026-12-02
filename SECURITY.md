@@ -241,8 +241,9 @@ Plaintext exists only:
   **cache** directory. They expire after 24 hours and "Clear decrypted previews" removes them;
 * in temporary decrypted copies made to create a thumbnail for a 1.0.0 backup, deleted as soon
   as the thumbnail is made;
-* in thumbnails of backed-up items, decrypted from the backup into a private cache directory
-  (at most 200 MB, and removed when their backup is deleted);
+* in thumbnails of backed-up items, made from the original or decrypted from the backup into a
+  private app directory that Android backups leave out (at most 500 MB; kept until their
+  backup is deleted);
 * in a temporary location-stripped copy during export, deleted immediately afterwards;
 * in files the user explicitly exports with "Restore to device".
 

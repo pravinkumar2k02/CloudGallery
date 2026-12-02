@@ -143,9 +143,9 @@ class RemoteCatalogService(
      *
      * @throws AppException VaultLocked (a secret is needed) or WrongRecoverySecret.
      */
-    fun vaultFor(header: ContainerHeader, secret: RecoverySecret?, cache: VaultCache): VaultKey {
+    fun vaultFor(header: ContainerHeader, secret: RecoverySecret?, cache: VaultCache): VaultKey = synchronized(cache) {
         val id = header.vaultId.toHex()
-        cache[id]?.let { return it }
+        cache[id]?.let { return@synchronized it }
         val known = vaults.vaultFor(id)
         val vault = when {
             known != null -> known
@@ -154,7 +154,7 @@ class RemoteCatalogService(
             else -> vaults.unlockAndRemember(header.vaultId, header.keySlots, secret)
         }
         cache[id] = vault
-        return vault
+        vault
     }
 
     /** Reads and authenticates the start of an uploaded part, downloading only those bytes. */
