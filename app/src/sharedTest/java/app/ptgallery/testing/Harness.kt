@@ -90,7 +90,11 @@ class Harness(
 
     val repository = BackupRepository(database, settings, clock)
     val scanner = MediaScanner(media, database, settings, clock)
-    val supervisor = UploadSupervisor(telegram, network, conditions, settings, clock, recheckIntervalMs = 25)
+    /** Whether the app counts as being on screen. */
+    @Volatile var appOpen = true
+    val supervisor = UploadSupervisor(
+        telegram, network, conditions, settings, clock, recheckIntervalMs = 25, appOpen = { appOpen },
+    )
     val catalogDirectory = File(directory, "catalog")
     val catalogs = RemoteCatalogService(
         telegram, vaults, database, settings, catalogDirectory, Dispatchers.IO, clock,

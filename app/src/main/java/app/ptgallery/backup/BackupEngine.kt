@@ -230,6 +230,11 @@ class BackupEngine(
                 repository.markAllWaiting(WaitReason.USER_PAUSED)
                 return RunResult.Waiting(WaitReason.USER_PAUSED)
             }
+            // Before the next file is read and encrypted, not only before it's sent.
+            if (supervisor.closedOut(settings.current())) {
+                repository.markAllWaiting(WaitReason.APP_CLOSED)
+                return RunResult.Waiting(WaitReason.APP_CLOSED)
+            }
             val entry = database.queue().nextEligible(clock(), skipped.toList()) ?: break
             val remaining = database.queue().runnableCount()
             val outcome = guarded { processItem(entry, vault, chatId) { done, total -> onProgress(RunProgress(uploaded, remaining, done, total)) } }

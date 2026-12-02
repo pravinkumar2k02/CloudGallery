@@ -16,6 +16,7 @@ import app.ptgallery.common.backup.UploadContext
 import app.ptgallery.common.error.AppException
 import app.ptgallery.common.telegram.GatewayNetwork
 import app.ptgallery.common.telegram.TelegramGateway
+import app.ptgallery.core.AppVisibility
 import app.ptgallery.core.SafeLog
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.media.MediaAccess
@@ -63,8 +64,9 @@ class AppCoordinator(
     private val leases: NetworkLeases,
     private val faces: Lazy<FaceIndexer>,
     private val previews: Lazy<PreviewLoader>,
+    private val visibility: AppVisibility,
 ) {
-    private val foreground = MutableStateFlow(false)
+    private val foreground = visibility.visible
     private val mediaChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var observing = false
 
@@ -84,11 +86,21 @@ class AppCoordinator(
             faces.get().repair()
             faces.get().removeNonStillFaces()
         }
+        // What runs while the app is closed: the periodic check and the wait for new photos.
         scope.launch(failures) {
-            settings.settings.map { it.cloudBackupEnabled && it.periodicBackup }.distinctUntilChanged()
-                .collect { scheduler.setPeriodic(it) }
+            settings.settings.map { it.backupWhileClosed to (it.cloudBackupEnabled && it.periodicBackup) }
+                .distinctUntilChanged()
+                .collect { (whileClosed, periodic) ->
+                    scheduler.setPeriodic(whileClosed && periodic)
+                    if (whileClosed) scheduler.watchForNewMedia() else scheduler.stopWatchingMedia()
+                }
         }
-        scope.launch(failures) { scheduler.watchForNewMedia() }
+        // Looks once on every start. After the app is swiped away, WorkManager takes it to have
+        // been force-stopped and drops the very job that woke it for a new photo.
+        scope.launch(failures) {
+            val current = settings.current()
+            if (current.cloudBackupEnabled && current.backupWhileClosed) scheduler.scan()
+        }
 
         // Telegram is taken offline in the background unless uploads are allowed or work the user
         // started (sync, recovery scan, downloads, previews) holds a network lease.
@@ -113,13 +125,14 @@ class AppCoordinator(
 
         // Wake the queue as soon as the network or the settings allow uploading again.
         scope.launch(failures) {
-            combine(network.changes, settings.settings) { snapshot, current ->
+            combine(network.changes, settings.settings, foreground) { snapshot, current, visible ->
                 val decision = NetworkPolicyEvaluator.evaluate(
                     snapshot, current.networkPolicy, UploadContext(false, 0, 0, 0),
                 )
                 // Any change to the policy re-evaluates, not only a change of verdict.
                 Triple(
-                    current.cloudBackupEnabled && !current.queuePaused && decision is NetworkDecision.Allowed,
+                    current.cloudBackupEnabled && !current.queuePaused && decision is NetworkDecision.Allowed &&
+                        (visible || current.backupWhileClosed),
                     current.networkPolicy,
                     current.conditions,
                 )
@@ -135,7 +148,7 @@ class AppCoordinator(
     }
 
     fun onForeground() {
-        foreground.value = true
+        visibility.set(true)
         scope.launch(failures) {
             // The fake never touches the network and remembers its own session across restarts.
             if (gateway.get().isFake || settings.current().telegramWasAuthorized) gateway.get().start()
@@ -145,7 +158,7 @@ class AppCoordinator(
     }
 
     fun onBackground() {
-        foreground.value = false
+        visibility.set(false)
     }
 
     /** Scans if permitted, queues new items, and starts the upload chain. */
@@ -188,7 +201,8 @@ class AppCoordinator(
             val uploadsAllowed = NetworkPolicyEvaluator.evaluate(
                 snapshot, current.networkPolicy, UploadContext(false, 0, current.mobileUsageBytes, 0),
             ) is NetworkDecision.Allowed
-            val allowed = visible || uploadsAllowed || NetworkLeases.permit(held, snapshot, current.networkPolicy)
+            val allowed = visible || (uploadsAllowed && current.backupWhileClosed) ||
+                NetworkLeases.permit(held, snapshot, current.networkPolicy)
             return if (allowed) snapshot.toGatewayNetwork() else GatewayNetwork.NONE
         }
     }

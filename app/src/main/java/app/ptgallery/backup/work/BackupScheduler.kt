@@ -11,6 +11,7 @@ import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -29,7 +30,14 @@ interface BackupScheduler {
     suspend fun scan()
     suspend fun initialBackup()
     fun setPeriodic(enabled: Boolean)
-    fun watchForNewMedia()
+
+    /**
+     * Wakes the app when photos or videos change, even if it isn't running.
+     *
+     * @param rearm asked by the run that was just woken, to wait for the next change.
+     */
+    fun watchForNewMedia(rearm: Boolean = false)
+    fun stopWatchingMedia()
     fun restore(allowMobile: Boolean)
 
     /**
@@ -123,8 +131,10 @@ class WorkManagerBackupScheduler(
         delayMs: Long = 0,
         input: Data = Data.EMPTY,
         tag: String? = null,
+        expedited: Boolean = false,
     ): OneTimeWorkRequest = OneTimeWorkRequestBuilder<W>()
         .setConstraints(constraints)
+        .apply { if (expedited) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
         .setInputData(input)
         .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
         .apply {
@@ -139,8 +149,11 @@ class WorkManagerBackupScheduler(
      * At most one running and one waiting chain: if work is running, one successor is
      * appended so items queued during the run are not missed.
      */
-    private suspend fun policyFor(name: String): ExistingWorkPolicy? {
+    private suspend fun policyFor(name: String, stage: Class<out ListenableWorker>? = null): ExistingWorkPolicy? {
+        // In a chain of stages only the named one counts: the stage that follows a running
+        // upload isn't another upload waiting its turn.
         val infos = workManager.getWorkInfosForUniqueWorkFlow(name).first()
+            .filter { stage == null || stage.name in it.tags }
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
         val waiting = infos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED }
         return when {
@@ -151,11 +164,17 @@ class WorkManagerBackupScheduler(
     }
 
     override suspend fun upload(userInitiated: Boolean, delayMs: Long) {
-        val policy = policyFor(UPLOAD) ?: return
-        val constraints = WorkConstraints.forUpload(settings.current(), userInitiated)
+        val policy = policyFor(UPLOAD, BackupUploadWorker::class.java) ?: return
+        val current = settings.current()
+        val constraints = WorkConstraints.forUpload(current, userInitiated)
+        // Expedited work starts promptly even with the screen off. Android allows it neither a
+        // delay nor a wait for the charger.
+        val expedite = current.backupWhileClosed && delayMs == 0L && !current.chargingOnly
         workManager.beginUniqueWork(
             UPLOAD, policy,
-            request<BackupUploadWorker>(constraints, delayMs, workDataOf(KEY_USER_INITIATED to userInitiated)),
+            request<BackupUploadWorker>(
+                constraints, delayMs, workDataOf(KEY_USER_INITIATED to userInitiated), expedited = expedite,
+            ),
         ).then(request<VerificationWorker>(constraints)).enqueue()
     }
 
@@ -185,8 +204,7 @@ class WorkManagerBackupScheduler(
         )
     }
 
-    /** Wakes the app when MediaStore changes, even if it is not running. */
-    override fun watchForNewMedia() {
+    override fun watchForNewMedia(rearm: Boolean) {
         val constraints = Constraints.Builder()
             .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
             .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
@@ -197,8 +215,16 @@ class WorkManagerBackupScheduler(
             .setConstraints(constraints)
             .setInputData(workDataOf(KEY_CONTENT_TRIGGER to true))
             .build()
-        // APPEND_OR_REPLACE lets the running trigger worker re-arm itself.
-        workManager.enqueueUniqueWork(CONTENT_TRIGGER, ExistingWorkPolicy.APPEND_OR_REPLACE, trigger)
+        // Appending lets the running worker re-arm itself. Anyone else leaves a waiting one be;
+        // up to 1.3.1 every app start added another to the chain.
+        workManager.cancelUniqueWork(OLD_CONTENT_TRIGGER)
+        val policy = if (rearm) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP
+        workManager.enqueueUniqueWork(CONTENT_TRIGGER, policy, trigger)
+    }
+
+    override fun stopWatchingMedia() {
+        workManager.cancelUniqueWork(OLD_CONTENT_TRIGGER)
+        workManager.cancelUniqueWork(CONTENT_TRIGGER)
     }
 
     override fun restore(allowMobile: Boolean) {
@@ -289,7 +315,8 @@ class WorkManagerBackupScheduler(
         const val INITIAL = "ptg-initial"
         const val PERIODIC = "ptg-periodic"
         const val CLEANUP = "ptg-cleanup"
-        const val CONTENT_TRIGGER = "ptg-media-trigger"
+        const val CONTENT_TRIGGER = "ptg-media-watch"
+        private const val OLD_CONTENT_TRIGGER = "ptg-media-trigger"
         const val RESTORE = "ptg-restore"
         const val FACES = "ptg-faces"
         const val SYNC = "ptg-sync"

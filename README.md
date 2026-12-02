@@ -20,6 +20,14 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   the app, when a photo or video is added, and about every 6 hours. It leaves out excluded and
   paused files, files you removed from the upload queue, folders you haven't chosen and files
   over the size limit. With *Manual backup only*, nothing uploads until you tap *Back up now*.
+* **Back up while the app is closed** (Settings → Network, battery and storage; on by
+  default). On: new photos and videos are backed up with the app closed or the screen off, and
+  after the phone restarts. The app asks Android to exempt it from battery optimisation;
+  without that, Android may delay the work. Off: backup runs only while the app is on screen,
+  and stops part way if you leave it. Nothing can run while the phone is switched off, after
+  *Force stop*, or where the phone maker's battery manager blocks it (allow Autostart or
+  unrestricted battery use there). Up to 1.3.1, a photo taken after you swiped the app away
+  often waited until you opened the app.
 * ***Back up now*** checks the phone again and queues everything without a backup, including
   files you removed from the upload queue. It then says what it queued, or why nothing was.
 * **Backup-size limit** (Settings → Network, battery and storage): only photos and videos at
@@ -334,6 +342,15 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.4.0** (backup while the app is closed), all 295 JVM tests pass (app 189,
+`core-common` 61, `core-crypto` 45). On an Android 16 emulator with the fake Telegram:
+the missed upload was reproduced on 1.3.1; with 1.4.0 a photo added with the app swiped away
+and the screen off was uploaded about a minute later; after delivering the restart broadcast
+with no jobs scheduled, a waiting photo was uploaded without opening the app (the real reboot
+couldn't be completed on this emulator, which killed the app while the system was still
+overloaded); with the setting off nothing was uploaded until the app was opened. Not tried on a
+physical phone or against real Telegram.
 
 For **1.3.1** (faster previews of backup-only items and silent opening), all 290 JVM tests
 pass (app 184, `core-common` 61, `core-crypto` 45). The changed behaviour was checked on an

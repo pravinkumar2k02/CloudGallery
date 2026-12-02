@@ -52,6 +52,8 @@ data class BackupUiState(
     val encryptionReady: Boolean = false,
     val telegramReady: Boolean = false,
     val paused: Boolean = false,
+    /** The user wants backup to carry on while the app is closed. */
+    val whileClosed: Boolean = false,
     val queue: List<QueueItem> = emptyList(),
     /**
      * Files left out of backup, over the size limit or of unknown size, plus ones that fit again
@@ -153,6 +155,7 @@ class BackupViewModel @Inject constructor(
             telegramReady = auth is TelegramAuthState.Authorized ||
                 (auth == TelegramAuthState.Initializing && current.telegramWasAuthorized),
             paused = current.queuePaused,
+            whileClosed = current.backupWhileClosed,
             queue = queue,
             skipped = backups.skipped,
             sizeLimitBytes = current.maxBackupFileBytes,

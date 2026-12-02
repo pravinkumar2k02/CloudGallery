@@ -34,6 +34,8 @@ data class AppSettings(
     val cloudBackupEnabled: Boolean = false,
     val autoBackupNewMedia: Boolean = true,
     val periodicBackup: Boolean = true,
+    /** Off: backup runs only while the app is on screen. */
+    val backupWhileClosed: Boolean = true,
     /** Albums included in automatic backup; empty means every album. */
     val autoBackupBucketIds: Set<String> = emptySet(),
     val queuePaused: Boolean = false,

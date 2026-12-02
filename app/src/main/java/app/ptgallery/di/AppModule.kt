@@ -16,6 +16,7 @@ import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.backup.work.WorkManagerBackupScheduler
 import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.data.db.DatabaseFactory
+import app.ptgallery.core.AppVisibility
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.media.MediaScanner
 import app.ptgallery.data.media.MediaSource
@@ -213,7 +214,8 @@ object AppModule {
         conditions: DeviceConditionsProvider,
         settings: SettingsStore,
         clock: Clock,
-    ) = UploadSupervisor(gateway, network, conditions, settings, clock::now)
+        visibility: AppVisibility,
+    ) = UploadSupervisor(gateway, network, conditions, settings, clock::now, appOpen = { visibility.visible.value })
 
     @Provides @Singleton
     fun remoteCatalog(
@@ -258,6 +260,8 @@ object AppModule {
     )
 
     @Provides @Singleton fun networkLeases() = NetworkLeases()
+
+    @Provides @Singleton fun appVisibility() = AppVisibility()
 
     @Provides @Singleton
     fun thumbnailStore(directories: AppDirectories) =
@@ -413,9 +417,10 @@ object AppModule {
         leases: NetworkLeases,
         faces: Lazy<FaceIndexer>,
         previews: Lazy<PreviewLoader>,
+        visibility: AppVisibility,
     ) = AppCoordinator(
         context, scope, settings, network, media, scheduler, gateway, engine, database, repository, scanner,
-        maintenance, restore, leases, faces, previews,
+        maintenance, restore, leases, faces, previews, visibility,
     )
 
     private const val WRAPPING_KEY_ALIAS = "ptg_wrap_v1"

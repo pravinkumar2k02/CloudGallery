@@ -59,12 +59,14 @@ class UploadSupervisor(
     private val clock: () -> Long,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val recheckIntervalMs: Long = 2_000,
+    private val appOpen: () -> Boolean = { true },
 ) {
     fun today(): Long = Instant.ofEpochMilli(clock()).atZone(zone()).toLocalDate().toEpochDay()
 
     /** Why an upload of [bytes] may not run right now, or null. */
     fun blockingReason(current: AppSettings, userInitiated: Boolean, itemBytes: Long, bytesToSend: Long): WaitReason? {
         if (current.queuePaused) return WaitReason.USER_PAUSED
+        if (closedOut(current)) return WaitReason.APP_CLOSED
         ConditionEvaluator.blockingReason(conditions.current(), current.conditions)?.let { return it }
         val decision = NetworkPolicyEvaluator.evaluate(
             network.current(),
@@ -73,6 +75,9 @@ class UploadSupervisor(
         )
         return (decision as? NetworkDecision.Blocked)?.reason
     }
+
+    /** The app is closed and the user wants backup only while it's open. */
+    fun closedOut(current: AppSettings): Boolean = !current.backupWhileClosed && !appOpen()
 
     private fun onMobile(current: AppSettings, userInitiated: Boolean): Boolean {
         val decision = NetworkPolicyEvaluator.evaluate(

@@ -2,6 +2,7 @@ package app.ptgallery
 
 import android.app.Application
 import android.graphics.Bitmap
+import app.ptgallery.core.AppVisibility
 import androidx.test.core.app.ApplicationProvider
 import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.backup.NetworkSnapshot
@@ -77,7 +78,7 @@ class BackgroundNetworkTest {
                 Dispatchers.Default, { 1L },
             )
         },
-        Lazy { device.previews },
+        Lazy { device.previews }, AppVisibility(),
     )
 
     private suspend fun awaitNetwork(device: Harness, expected: GatewayNetwork) = withTimeout(10_000) {

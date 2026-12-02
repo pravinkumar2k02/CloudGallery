@@ -211,6 +211,8 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setBackupWhileClosed(on: Boolean) = updatePolicy { it.copy(backupWhileClosed = on) }
+
     fun setBackupMode(mode: BackupMode) {
         if (mode == BackupMode.WIFI_OR_MOBILE && !state.value.settings.mobileWarningAcknowledged) {
             local.update { it.copy(mobileWarningFor = MobileChoice.WIFI_OR_MOBILE) }

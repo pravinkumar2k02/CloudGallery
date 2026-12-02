@@ -56,6 +56,7 @@ import app.ptgallery.ui.common.RadioRow
 import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.common.SwitchRow
+import app.ptgallery.ui.common.rememberBatteryAccess
 
 class SettingsNavigation(
     val network: () -> Unit,
@@ -137,6 +138,39 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
     val systemScreens = LocalSystemScreens.current
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     SettingsScreenFrame("Network, battery and storage", viewModel, state, onBack) {
+        SectionTitle("While the app is closed")
+        val background = rememberBatteryAccess()
+        SwitchRow(
+            "Back up while the app is closed", current.backupWhileClosed,
+            { on ->
+                viewModel.setBackupWhileClosed(on)
+                if (on && !background.allowed) background.request()
+            },
+            Modifier.testTag("backup-while-closed"),
+            description = if (current.backupWhileClosed) {
+                "New photos and videos are backed up with the app closed or the screen off, and again " +
+                    "after the phone restarts. Nothing can run while the phone is switched off"
+            } else {
+                "Backup runs only while the app is open"
+            },
+        )
+        if (current.backupWhileClosed) {
+            if (!background.allowed) {
+                Text(
+                    "Android may delay or stop this to save battery.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                )
+                OutlinedButton(onClick = background.request, Modifier.testTag("allow-background")) {
+                    Text("Allow background activity")
+                }
+            }
+            Text(
+                "Some phones also stop apps you swipe away. If backup still waits for you to open the app, " +
+                    "turn on Autostart or unrestricted battery use in its settings.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(onClick = background.openAppSettings) { Text("Open app settings") }
+        }
         SectionTitle("Back up over")
         RadioRow(
             "Wi-Fi only", current.backupMode == BackupMode.WIFI_ONLY, { viewModel.setBackupMode(BackupMode.WIFI_ONLY) },
@@ -206,6 +240,7 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
         SwitchRow(
             "Periodic check (about every 6 hours)", current.periodicBackup,
             { on -> viewModel.update { it.copy(periodicBackup = on) } },
+            enabled = current.backupWhileClosed,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OutlinedButton(

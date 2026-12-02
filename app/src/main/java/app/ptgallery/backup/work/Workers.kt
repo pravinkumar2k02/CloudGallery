@@ -102,7 +102,11 @@ class MediaScanWorker @AssistedInject constructor(
             if (e.error != AppError.MediaPermissionRevoked && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
         }
         // A content trigger fires once, so it is re-armed after each run.
-        if (inputData.getBoolean(WorkManagerBackupScheduler.KEY_CONTENT_TRIGGER, false)) scheduler.watchForNewMedia()
+        if (inputData.getBoolean(WorkManagerBackupScheduler.KEY_CONTENT_TRIGGER, false) &&
+            settings.current().backupWhileClosed
+        ) {
+            scheduler.watchForNewMedia(rearm = true)
+        }
         return result
     }
 }
@@ -160,7 +164,8 @@ class BackupUploadWorker @AssistedInject constructor(
         when (result) {
             is RunResult.Drained -> result.nextRetryAtMs?.let { reschedule(it - clock.now()) }
             is RunResult.Waiting -> when (result.reason) {
-                WaitReason.USER_PAUSED, WaitReason.MANUAL_MODE -> Unit
+                // Opening the app, or the user, starts it again.
+                WaitReason.USER_PAUSED, WaitReason.MANUAL_MODE, WaitReason.APP_CLOSED -> Unit
                 WaitReason.FLOOD_WAIT -> reschedule((result.resumeAtMs ?: clock.now()) - clock.now())
                 // Constraints hold the work until the network or charger returns; the delay
                 // prevents a tight loop when constraints pass but policy still says no.

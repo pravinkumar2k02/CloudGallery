@@ -82,6 +82,7 @@ import app.ptgallery.ui.common.NavigationRow
 import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.common.SkeletonGrid
+import app.ptgallery.ui.common.rememberBatteryAccess
 import coil.compose.AsyncImage
 
 class DashboardNavigation(
@@ -128,6 +129,7 @@ fun DashboardScreen(
         FormColumn(padding) {
             BackgroundRestrictionWarning()
             if (!state.encryptionReady || !state.telegramReady) SetupCard(state, navigation)
+            if (state.encryptionReady && state.whileClosed) BackgroundAccessCard()
             Card(Modifier.fillMaxWidth().testTag("status-card")) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -198,6 +200,19 @@ private fun BackgroundRestrictionWarning() {
             context.startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
             )
+        }
+    }
+}
+
+/** Without the exemption Android may hold back backup until the app is opened. */
+@Composable
+private fun BackgroundAccessCard() {
+    val battery = rememberBatteryAccess()
+    if (battery.allowed) return
+    Card(Modifier.fillMaxWidth().testTag("background-access-card")) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("To back up new photos while the app is closed, allow it to work in the background.")
+            Button(onClick = battery.request) { Text("Allow background activity") }
         }
     }
 }

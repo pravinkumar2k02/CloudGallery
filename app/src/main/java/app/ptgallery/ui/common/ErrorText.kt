@@ -109,6 +109,7 @@ object ErrorText {
         WaitReason.FLOOD_WAIT -> "Waiting as requested by Telegram"
         WaitReason.RETRY_BACKOFF -> "Will retry automatically"
         WaitReason.USER_PAUSED -> "Paused by you"
+        WaitReason.APP_CLOSED -> "Continues when the app is open"
         WaitReason.NOT_SIGNED_IN -> "Waiting for Telegram sign-in"
         WaitReason.ENCRYPTION_NOT_SET_UP -> "Waiting for encryption setup"
     }

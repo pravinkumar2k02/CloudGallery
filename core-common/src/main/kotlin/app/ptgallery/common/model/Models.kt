@@ -95,6 +95,8 @@ enum class WaitReason {
     FLOOD_WAIT,
     RETRY_BACKOFF,
     USER_PAUSED,
+    /** Backup while the app is closed is turned off, and it is closed. */
+    APP_CLOSED,
     NOT_SIGNED_IN,
     ENCRYPTION_NOT_SET_UP;
 
@@ -105,7 +107,7 @@ enum class WaitReason {
 
         NO_NETWORK, NO_INTERNET -> BackupStatus.WAITING_FOR_NETWORK
         NOT_CHARGING -> BackupStatus.WAITING_FOR_CHARGING
-        BATTERY_LOW, BATTERY_SAVER, DEVICE_HOT, NOT_SIGNED_IN, ENCRYPTION_NOT_SET_UP ->
+        BATTERY_LOW, BATTERY_SAVER, DEVICE_HOT, NOT_SIGNED_IN, ENCRYPTION_NOT_SET_UP, APP_CLOSED ->
             BackupStatus.WAITING_FOR_CONDITIONS
 
         FLOOD_WAIT, RETRY_BACKOFF -> BackupStatus.FAILED_RETRYABLE
