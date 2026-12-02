@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    A texture surface (unlike SurfaceView) can be rotated. The player view only draws the video
-    and subtitles; every control is drawn by the app's own layout, so none can overlap.
+    A texture surface (unlike SurfaceView) can be sized and rotated. The player view only draws the
+    video and subtitles; every control is drawn by the app's own layout, so none can overlap. The
+    video view fills the player and the app places the picture inside it (see showPicture).
 -->
 <androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    app:resize_mode="fill"
     app:show_buffering="never"
     app:surface_type="texture_view"
     app:use_controller="false" />

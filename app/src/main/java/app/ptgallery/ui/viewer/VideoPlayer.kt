@@ -24,9 +24,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -36,23 +38,25 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import app.ptgallery.R
+import app.ptgallery.common.gallery.VideoAspect
 import app.ptgallery.ui.LocalSystemScreens
-import kotlin.math.min
 import kotlinx.coroutines.delay
 
 private const val POSITION_POLL_MS = 400L
 
 /**
  * Plays a local or decrypted video. The position, track choices and rotation survive rotation
- * and leaving the screen; the controls hide while playing and a tap brings them back.
+ * and leaving the screen, and the aspect ratio is kept for every video; the controls hide while
+ * playing and a tap brings them back.
  *
  * @param brightness shared by the screen's videos, so a swiped level carries from one to the next.
  */
-@OptIn(UnstableApi::class) // PlayerView.videoSurfaceView, used to rotate only the picture.
+@OptIn(UnstableApi::class) // PlayerView's video and subtitle views, used to place the picture.
 @Composable
 fun VideoPlayer(
     uri: Uri,
@@ -71,6 +75,18 @@ fun VideoPlayer(
     var addedSubtitles by rememberSaveable(uri.toString()) { mutableStateOf<String?>(null) }
     var choosingTracks by rememberSaveable { mutableStateOf(false) }
     var rotation by rememberSaveable(uri.toString()) { mutableIntStateOf(0) }
+    val preferences = LocalVideoPreferences.current
+    // A choice made here applies at once; saving it for other videos takes a moment longer.
+    var chosenAspect by remember { mutableStateOf<VideoAspect?>(null) }
+    val aspect = chosenAspect ?: preferences?.aspect ?: VideoAspect.BEST_FIT
+    val setAspect: (VideoAspect) -> Unit = {
+        chosenAspect = it
+        preferences?.setAspect?.invoke(it)
+    }
+    var choosingAspect by rememberSaveable { mutableStateOf(false) }
+    var area by remember { mutableStateOf(IntSize.Zero) }
+    /** The video's size in square pixels, once known. */
+    var video by remember(uri) { mutableStateOf(VideoSize.UNKNOWN) }
     var visible by rememberSaveable(uri.toString()) { mutableStateOf(true) }
     var duration by remember(uri) { mutableLongStateOf(0L) }
     var playing by remember(uri) { mutableStateOf(false) }
@@ -109,6 +125,10 @@ fun VideoPlayer(
 
             override fun onTracksChanged(current: Tracks) {
                 tracks = current
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                video = videoSize
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -162,7 +182,8 @@ fun VideoPlayer(
     val touchExploration = remember {
         context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
     }
-    AutoHideControls(visible, playing, dragging, interactions, enabled = !touchExploration && !choosingTracks) {
+    val choosing = choosingTracks || choosingAspect
+    AutoHideControls(visible, playing, dragging, interactions, enabled = !touchExploration && !choosing) {
         visible = false
     }
     val report by rememberUpdatedState(onControlsVisible)
@@ -217,6 +238,14 @@ fun VideoPlayer(
             choosingTracks = true
             used()
         },
+        nextAspect = {
+            setAspect(aspect.next())
+            used()
+        },
+        chooseAspect = {
+            choosingAspect = true
+            used()
+        },
         rotate = {
             rotation = (rotation + 90) % 360
             used()
@@ -244,6 +273,7 @@ fun VideoPlayer(
             buffering = playback == Player.STATE_BUFFERING,
             ended = playback == Player.STATE_ENDED,
             muted = muted,
+            aspect = aspect,
             error = if (failed) "This video can't be played." else null,
         ),
         actions = actions,
@@ -260,20 +290,20 @@ fun VideoPlayer(
                 view.player = player
                 // The screen mustn't dim or lock in the middle of a video.
                 view.keepScreenOn = playing
-                view.videoSurfaceView?.let { surface ->
-                    surface.rotation = rotation.toFloat()
-                    val sideways = rotation % 180 != 0
-                    val fit = if (sideways && surface.width > 0 && surface.height > 0) {
-                        min(surface.width.toFloat() / surface.height, surface.height.toFloat() / surface.width)
-                    } else {
-                        1f
-                    }
-                    surface.scaleX = fit
-                    surface.scaleY = fit
-                }
+                view.showPicture(area, video.width * video.pixelWidthHeightRatio, video.height.toFloat(), aspect, rotation)
             },
             onRelease = { it.player = null },
-            modifier = surfaceModifier.semantics { contentDescription = "Video player" },
+            modifier = surfaceModifier.onSizeChanged { area = it }.semantics { contentDescription = "Video player" },
+        )
+    }
+    if (choosingAspect) {
+        AspectDialog(
+            chosen = aspect,
+            onChoose = {
+                setAspect(it)
+                choosingAspect = false
+            },
+            onDismiss = { choosingAspect = false },
         )
     }
     if (choosingTracks) {

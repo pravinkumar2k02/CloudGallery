@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import app.ptgallery.common.backup.ConditionSettings
 import app.ptgallery.common.backup.NetworkPolicySettings
 import app.ptgallery.common.gallery.MediaSort
+import app.ptgallery.common.gallery.VideoAspect
 import app.ptgallery.common.security.LockTimeout
 import app.ptgallery.common.backup.BackupMode
 import app.ptgallery.common.backup.BackupSizeLimit
@@ -44,6 +45,8 @@ data class AppSettings(
     val photoSort: MediaSort = MediaSort.NEWEST,
     val videoSort: MediaSort = MediaSort.NEWEST,
     val albumSort: MediaSort = MediaSort.NEWEST,
+    /** How videos are fitted to the screen; kept from one video to the next. */
+    val videoAspect: VideoAspect = VideoAspect.BEST_FIT,
 
     val backupMode: BackupMode = BackupMode.WIFI_ONLY,
     val allowMeteredWifi: Boolean = false,

@@ -62,7 +62,10 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
 * **Video player:** full screen, with play/pause in the middle between 10-second buttons.
   Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. Swipe up or
-  down on the left half for brightness and on the right half for volume. *Audio and subtitles*
+  down on the left half for brightness and on the right half for volume. The *aspect ratio*
+  button steps through VLC's choices (best fit, fit screen, fill, 16:9, 4:3, 16:10, 2.21:1,
+  2.35:1, 2.39:1, 5:4 and original size); hold it to pick from a list. The choice is kept for
+  later videos. *Audio and subtitles*
   chooses a sound track or subtitle track, turns subtitles off, or adds an SRT, VTT, ASS or
   TTML file. The controls and the system bars hide while playing, and a single tap brings them
   back.
@@ -342,6 +345,11 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.5.0** (aspect ratios in the video player), 308 JVM tests pass (app 194, `core-common`
+69, `core-crypto` 45). The signed release APK, offline on an Android 16 emulator with the
+Matroska sample video: every aspect choice, the list, turning with 4:3, the choice kept after
+an app restart, and an embedded subtitle track in *Fit screen*. Not tried on a physical phone.
 
 For **1.4.0** (backup while the app is closed), all 295 JVM tests pass (app 189,
 `core-common` 61, `core-crypto` 45). On an Android 16 emulator with the fake Telegram:

@@ -68,6 +68,8 @@ import app.ptgallery.ui.nav.AppNavHost
 import app.ptgallery.ui.nav.Routes
 import app.ptgallery.ui.onboarding.OnboardingScreen
 import app.ptgallery.ui.theme.PtgTheme
+import app.ptgallery.ui.viewer.LocalVideoPreferences
+import app.ptgallery.ui.viewer.VideoPreferences
 
 /** Lets screens announce that they are about to open a system screen, for the app lock. */
 fun interface SystemScreens {
@@ -102,7 +104,11 @@ fun PtgApp(root: RootViewModel = hiltViewModel()) {
         themeMode = current?.themeMode ?: app.ptgallery.data.settings.ThemeMode.SYSTEM,
         dynamicColor = current?.dynamicColor ?: true,
     ) {
-        CompositionLocalProvider(LocalSystemScreens provides systemScreens) {
+        val videoPreferences = current?.let { VideoPreferences(it.videoAspect, root::setVideoAspect) }
+        CompositionLocalProvider(
+            LocalSystemScreens provides systemScreens,
+            LocalVideoPreferences provides videoPreferences,
+        ) {
             Surface(Modifier.fillMaxSize()) {
                 if (current == null || state.lock == LockState.UNKNOWN) return@Surface
                 if (current.appLockEnabled && current.blockScreenshots) SecureScreen()

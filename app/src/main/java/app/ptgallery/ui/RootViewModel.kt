@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.ptgallery.AppCoordinator
+import app.ptgallery.common.gallery.VideoAspect
 import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.data.db.DatabaseFactory
 import app.ptgallery.data.settings.AppSettings
@@ -80,6 +81,10 @@ class RootViewModel @Inject constructor(
     }
 
     fun expectSystemScreen() = lock.expectSystemScreen()
+
+    fun setVideoAspect(aspect: VideoAspect) {
+        viewModelScope.launch { settings.update { it.copy(videoAspect = aspect) } }
+    }
 
     private fun prompt(title: String, proof: Boolean, onSuccess: () -> Unit) {
         if (lock.authenticating) return

@@ -11,13 +11,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.percentOffset
 import androidx.compose.ui.test.swipe
@@ -26,6 +30,7 @@ import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
+import app.ptgallery.common.gallery.VideoAspect
 import app.ptgallery.ui.viewer.AutoHideControls
 import app.ptgallery.ui.viewer.CONTROLS_TIMEOUT_MS
 import app.ptgallery.ui.viewer.VideoControlsActions
@@ -53,7 +58,9 @@ import org.robolectric.annotation.GraphicsMode
 class VideoPlayerLayoutTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private val buttons = listOf("video-rewind", "video-play", "video-forward", "video-tracks", "video-rotate", "video-mute")
+    private val buttons = listOf(
+        "video-rewind", "video-play", "video-forward", "video-aspect", "video-tracks", "video-rotate", "video-mute",
+    )
     private val sliders = listOf("video-seek")
     private val labels = listOf("video-position", "video-duration")
 
@@ -65,6 +72,9 @@ class VideoPlayerLayoutTest {
         val dragging = ArrayList<Boolean>()
         var taps = 0
         var onTap: () -> Unit = {}
+        var nextAspects = 0
+        var onNextAspect: () -> Unit = {}
+        var aspectLists = 0
         val actions = VideoControlsActions(
             playPause = {}, seekTo = { seeks += it }, skip = { skips += it },
             level = { levels[it] ?: 0.5f },
@@ -72,7 +82,13 @@ class VideoPlayerLayoutTest {
                 levels[which] = value
                 changed += which
             },
-            toggleMute = {}, tracks = {}, rotate = {}, retry = {},
+            toggleMute = {}, tracks = {},
+            nextAspect = {
+                nextAspects++
+                onNextAspect()
+            },
+            chooseAspect = { aspectLists++ },
+            rotate = {}, retry = {},
             tapVideo = {
                 taps++
                 onTap()
@@ -310,6 +326,33 @@ class VideoPlayerLayoutTest {
         assertEquals(-10_000L, calls.skips.last())
         compose.mainClock.advanceTimeBy(2_000)
         assertEquals("a double tap never shows or hides the controls", 0, calls.taps)
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-port-mdpi")
+    fun `tapping the aspect button moves on and names the choice, and holding it opens the list`() {
+        var aspect by mutableStateOf(VideoAspect.BEST_FIT)
+        val calls = Calls().apply { onNextAspect = { aspect = aspect.next() } }
+        compose.setContent {
+            VideoPlayerLayout(
+                state.copy(aspect = aspect), calls.actions, true, controlInsets = WindowInsets(0.dp, 0.dp, 0.dp, 24.dp),
+            ) { Box(it) }
+        }
+        val button = compose.onNodeWithTag("video-aspect")
+        compose.onNodeWithTag("video-aspect-name").assertDoesNotExist()
+
+        button.performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("video-aspect-name").assertTextEquals("Fit screen")
+        button.assertContentDescriptionEquals("Aspect ratio: Fit screen")
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        compose.onNodeWithTag("video-aspect-name").assertDoesNotExist()
+
+        button.performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(1, calls.nextAspects)
+        assertEquals(1, calls.aspectLists)
     }
 
     @Test fun `controls hide after a pause, but not while dragging and not right after use`() {

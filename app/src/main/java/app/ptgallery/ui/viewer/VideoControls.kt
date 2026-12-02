@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -56,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,7 +66,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -78,6 +83,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
@@ -88,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import app.ptgallery.common.gallery.VideoAspect
 import app.ptgallery.ui.common.Formats
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -104,6 +111,7 @@ data class VideoControlsState(
     val buffering: Boolean = false,
     val ended: Boolean = false,
     val muted: Boolean = false,
+    val aspect: VideoAspect = VideoAspect.BEST_FIT,
     val error: String? = null,
 )
 
@@ -120,6 +128,10 @@ class VideoControlsActions(
     val toggleMute: () -> Unit,
     /** Opens the choice of audio and subtitle tracks. */
     val tracks: () -> Unit,
+    /** Moves to the next aspect ratio. */
+    val nextAspect: () -> Unit,
+    /** Opens the list of aspect ratios. */
+    val chooseAspect: () -> Unit,
     val rotate: () -> Unit,
     val retry: () -> Unit,
     val tapVideo: () -> Unit,
@@ -132,6 +144,9 @@ private const val SKIP_MS = 10_000L
 
 /** After skipping, each further tap on the same side within this time skips again. */
 private const val KEEP_SKIPPING_MS = 700L
+
+/** How long the name of a newly chosen aspect ratio stays. */
+private const val ASPECT_NAME_MS = 1_200L
 
 /** How long the level bar stays after the finger lifts. */
 private const val LEVEL_LINGER_MS = 800L
@@ -222,6 +237,15 @@ fun VideoPlayerLayout(
 ) {
     var skipped by remember { mutableStateOf<SkipNotice?>(null) }
     var level by remember { mutableStateOf<LevelNotice?>(null) }
+    var aspectTaps by remember { mutableIntStateOf(0) }
+    var namingAspect by remember { mutableStateOf(false) }
+    LaunchedEffect(aspectTaps) {
+        if (aspectTaps > 0) {
+            namingAspect = true
+            delay(ASPECT_NAME_MS)
+            namingAspect = false
+        }
+    }
     BoxWithConstraints(modifier.fillMaxSize().background(Color.Black)) {
         val barHeight = minOf(maxHeight * 0.4f, 200.dp)
         Box(Modifier.fillMaxSize().clipToBounds().testTag("video-area")) {
@@ -239,10 +263,29 @@ fun VideoPlayerLayout(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f))) {
                 // The middle buttons make way for the level bar while it's up.
                 if (state.error == null && level == null) CenterControls(state, actions, Modifier.align(Alignment.Center))
-                BottomControls(state, actions, controlInsets, Modifier.align(Alignment.BottomCenter))
+                BottomControls(
+                    state, actions, controlInsets, Modifier.align(Alignment.BottomCenter),
+                    onNextAspect = {
+                        actions.nextAspect()
+                        aspectTaps++
+                    },
+                )
             }
         }
         LevelBar(level, barHeight, controlInsets) { level = null }
+        if (namingAspect) {
+            Text(
+                state.aspect.label,
+                Modifier
+                    // Above the middle buttons, below the viewer's top bar.
+                    .align(BiasAlignment(0f, -0.45f))
+                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .testTag("video-aspect-name")
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = Color.White, style = MaterialTheme.typography.titleMedium,
+            )
+        }
         state.error?.let { message ->
             Column(
                 Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(16.dp))
@@ -486,6 +529,7 @@ private fun BottomControls(
     actions: VideoControlsActions,
     insets: WindowInsets,
     modifier: Modifier,
+    onNextAspect: () -> Unit,
 ) {
     Column(
         modifier
@@ -507,9 +551,29 @@ private fun BottomControls(
                 "video-mute", actions.toggleMute,
             )
             Spacer(Modifier.weight(1f))
+            AspectButton(state.aspect, onNextAspect, actions.chooseAspect)
             SmallButton(Icons.Default.Subtitles, "Audio and subtitles", "video-tracks", actions.tracks)
             SmallButton(Icons.Default.ScreenRotation, "Rotate video", "video-rotate", actions.rotate)
         }
+    }
+}
+
+/** A tap moves to the next aspect ratio, as in VLC; holding it lists them all. */
+@Composable
+private fun AspectButton(aspect: VideoAspect, onNext: () -> Unit, onChoose: () -> Unit) {
+    Box(
+        Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button, onClickLabel = "Next aspect ratio", onLongClickLabel = "Choose from a list",
+                onLongClick = onChoose, onClick = onNext,
+            )
+            .testTag("video-aspect")
+            .semantics { contentDescription = "Aspect ratio: ${aspect.label}" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Default.AspectRatio, contentDescription = null, tint = Color.White)
     }
 }
 
