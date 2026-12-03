@@ -33,6 +33,9 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   new photos are grouped with the app closed or the screen off, a long run shows a
   notification, and an interrupted one carries on. Off: faces are grouped only while the app is
   on screen. The same Android limits as for backup apply.
+* **Merging or deleting a group:** open it and tap *Merge into…* or *Delete group*, without
+  selecting its faces. On the People tab, long-press a group to do the same; with several
+  selected, *Merge* joins them and the bin deletes them. Photos are never deleted.
 * **Correcting faces:** open a group, long-press a wrong face and tap *Not this person*. The app
   asks who it is: another group, someone new, or not sure (which only takes it out). Later
   grouping keeps your answer.
@@ -354,6 +357,11 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.7.0** (merging and deleting whole face groups), all 325 JVM tests pass (app 207,
+`core-common` 73, `core-crypto` 45). The signed release APK, offline on an Android 16 emulator
+and updated from 1.6.0: one group was merged into another from its own screen, and one was
+deleted after a long press on the People tab, leaving the photos. Not tried on a physical phone.
 
 For **1.6.0** (clear subtitle background, 5-second pickup of new files, face grouping with the
 app closed and the *Not this person* choices), all 319 JVM tests pass (app 202, `core-common`

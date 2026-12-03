@@ -159,8 +159,12 @@ class PeopleViewModel @Inject constructor(
     fun removeFaces(personId: Long, faceIds: Set<Long>) =
         action("Removed from this person") { repository.removeFaces(personId, faceIds) }
 
-    fun delete(personId: Long) = action("Group and its face data deleted. Photos are unchanged.") {
-        repository.delete(personId)
+    fun delete(personId: Long) = delete(listOf(personId))
+
+    fun delete(personIds: Collection<Long>) = action(
+        "${if (personIds.size == 1) "Group" else "Groups"} and face data deleted. Photos are unchanged.",
+    ) {
+        repository.delete(personIds)
     }
 
     fun deleteAllFaceData() = action("All face data deleted. Photos are unchanged.") {

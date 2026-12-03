@@ -358,6 +358,31 @@ class FacePipelineTest {
         assertTrue(groups().none { group -> group.personId != b.personId && group.faces.any { it.face.faceId == face } })
     }
 
+    @Test fun `merging keeps what a face was said not to be`() = runBlocking {
+        indexer.indexPending()
+        val (a, b) = groups()
+        val face = a.faces.first().face.faceId
+        // Taken out of one group, which then becomes part of the other.
+        people.removeFaces(a.personId, setOf(face))
+        people.merge(b.personId, listOf(a.personId))
+        assertTrue(app.database.faces().rejections().any { it.faceId == face && it.personId == b.personId })
+
+        // Split off by mistake and merged straight back: that "not them" is withdrawn.
+        val member = groups().first { it.personId == b.personId }.faces.first().face.faceId
+        val wrong = people.split(b.personId, setOf(member))
+        people.merge(b.personId, listOf(wrong))
+        assertTrue(app.database.faces().rejections().none { it.faceId == member && it.personId == b.personId })
+    }
+
+    @Test fun `several groups are deleted at once`() = runBlocking {
+        indexer.indexPending()
+
+        people.delete(groups().map { it.personId })
+
+        assertTrue(groups().isEmpty())
+        assertEquals(6, app.database.localMedia().snapshot().size)
+    }
+
     private fun indexerWhenOpen(open: () -> Boolean) = FaceIndexer(
         app.database, frames, detector, embedder, app.conditions, app.settings, Dispatchers.Unconfined, { 1L },
         FaceQualityPolicy(), appOpen = open,

@@ -33,6 +33,7 @@ object PeopleEditor {
             faceUpdates = moved,
             deletedPersonIds = sourceIds,
             renamed = if (inherited != null) mapOf(target.personId to inherited) else emptyMap(),
+            clearedRejections = moved.map { FaceRejection(it.faceId, target.personId) }.toSet(),
         )
     }
 

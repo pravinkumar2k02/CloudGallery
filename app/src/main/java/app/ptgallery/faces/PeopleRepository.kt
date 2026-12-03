@@ -80,7 +80,10 @@ class PeopleRepository(
     }
 
     suspend fun merge(targetId: Long, sourceIds: List<Long>) = database.withTransaction {
-        apply(PeopleEditor.merge(person(targetId).state(), sourceIds.map { person(it).state() }, faceStates()))
+        val change = PeopleEditor.merge(person(targetId).state(), sourceIds.map { person(it).state() }, faceStates())
+        // Applying then clears this again for the faces that have just joined.
+        faces.carryRejections(change.deletedPersonIds.toList(), targetId)
+        apply(change)
     }
 
     /** @return the new group's id. */
@@ -108,15 +111,18 @@ class PeopleRepository(
     }
 
     /**
-     * Deletes the group and its face data. The photos are untouched and are not analysed
+     * Deletes the groups and their face data. The photos are untouched and are not analysed
      * again unless the whole index is rebuilt.
      */
-    suspend fun delete(personId: Long) = database.withTransaction {
-        val ids = faces.refsForPerson(personId).map { it.faceId }
-        ids.chunked(500).forEach { faces.deleteEmbeddings(it) }
-        faces.deletePeople(listOf(personId))
+    suspend fun delete(personIds: Collection<Long>) = database.withTransaction {
+        for (personId in personIds) {
+            faces.refsForPerson(personId).map { it.faceId }.chunked(500).forEach { faces.deleteEmbeddings(it) }
+        }
+        faces.deletePeople(personIds.toList())
         apply(PeopleChange())
     }
+
+    suspend fun delete(personId: Long) = delete(listOf(personId))
 
     /** Erases all face data, names and corrections. Media is never touched. */
     suspend fun deleteAllFaceData() = database.withTransaction {

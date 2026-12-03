@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
@@ -194,28 +196,40 @@ fun PeopleScreen(
     var disclosure by rememberSaveable { mutableStateOf(false) }
     var showHidden by rememberSaveable { mutableStateOf(false) }
     var selection by rememberSaveable(stateSaver = LongSetSaver) { mutableStateOf(emptySet<Long>()) }
+    var merging by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
     val visible = state.people.filter { showHidden || !it.hidden }
+    val chosen = state.people.filter { it.personId in selection }
 
     ScreenScaffold(
         if (selection.isEmpty()) "People" else "${selection.size} selected",
         onBack = if (selection.isEmpty()) null else ({ selection = emptySet() }),
         snackbar = snackbar,
         actions = {
-            if (selection.size >= 2) {
+            if (selection.isEmpty()) {
+                IconButton(onClick = onFaceOptions, Modifier.testTag("face-options")) {
+                    Icon(Icons.Default.Tune, "Face grouping options")
+                }
+            } else {
                 TextButton(
                     onClick = {
-                        // The largest named group is kept as the merge target.
-                        val chosen = state.people.filter { it.personId in selection }
-                        val target = chosen.sortedWith(
-                            compareByDescending<PersonSummary> { !it.name.isNullOrBlank() }.thenByDescending { it.faces.size },
-                        ).first()
-                        viewModel.merge(target.personId, chosen.map { it.personId } - target.personId)
-                        selection = emptySet()
+                        if (chosen.size == 1) {
+                            merging = true
+                        } else {
+                            // The largest named group is kept as the merge target.
+                            val target = chosen.sortedWith(
+                                compareByDescending<PersonSummary> { !it.name.isNullOrBlank() }.thenByDescending { it.faces.size },
+                            ).first()
+                            viewModel.merge(target.personId, chosen.map { it.personId } - target.personId)
+                            selection = emptySet()
+                        }
                     },
-                ) { Text("Merge") }
-            }
-            IconButton(onClick = onFaceOptions, Modifier.testTag("face-options")) {
-                Icon(Icons.Default.Tune, "Face grouping options")
+                    Modifier.testTag("merge-selected"),
+                    enabled = chosen.size > 1 || state.people.size > 1,
+                ) { Text(if (chosen.size == 1) "Merge into\u2026" else "Merge") }
+                IconButton(onClick = { deleting = true }, Modifier.testTag("delete-selected")) {
+                    Icon(Icons.Default.Delete, "Delete selected groups")
+                }
             }
         },
         showSettings = selection.isEmpty(),
@@ -248,7 +262,8 @@ fun PeopleScreen(
                             AnalysisNote(state, viewModel::analyseNow)
                         }
                         Text(
-                            "Matching isn't perfectly accurate. Open a group to correct it; long-press to merge groups.",
+                            "Matching isn't perfectly accurate. Open a group to correct it; long-press groups to " +
+                                "merge or delete them.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -287,6 +302,29 @@ fun PeopleScreen(
             onDismiss = { disclosure = false },
         )
     }
+    val only = chosen.singleOrNull()
+    if (merging && only != null) {
+        MergeFlow(
+            only, state.people.filter { it.personId != only.personId }, state.media,
+            onMerge = { target ->
+                merging = false
+                viewModel.merge(target, listOf(only.personId))
+                selection = emptySet()
+            },
+            onDismiss = { merging = false },
+        )
+    }
+    if (deleting && chosen.isNotEmpty()) {
+        DeleteGroupsDialog(
+            chosen.size,
+            onConfirm = {
+                deleting = false
+                viewModel.delete(chosen.map { it.personId })
+                selection = emptySet()
+            },
+            onDismiss = { deleting = false },
+        )
+    }
 }
 
 @Composable
@@ -299,7 +337,7 @@ private fun PersonTile(
 ) {
     val name = person.name ?: "Unnamed"
     Column(
-        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select to merge")
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "Select to merge or delete")
             .semantics(mergeDescendants = true) {
                 contentDescription = "$name, ${Formats.counted(person.mediaKeys.size, "photo")}" +
                     if (person.hidden) ", hidden" else ""
@@ -338,12 +376,13 @@ fun PersonScreen(
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var reassigning by rememberSaveable { mutableStateOf(false) }
-    // Set once every face has been sent elsewhere, which leaves nothing to show here.
+    var merging by rememberSaveable { mutableStateOf(false) }
+    // Set once the group is being merged, deleted or emptied, which leaves nothing to show here.
     var emptied by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(emptied, person == null) { if (emptied && person == null && !state.loading) onBack() }
 
     ScreenScaffold(
-        if (selection.isEmpty()) person?.name ?: "Unnamed person" else "${selection.size} faces selected",
+        if (selection.isEmpty()) person?.name ?: "Unnamed person" else "${Formats.counted(selection.size, "face")} selected",
         onBack = if (selection.isEmpty()) onBack else ({ selection = emptySet() }),
         snackbar = snackbar,
         actions = {
@@ -354,7 +393,6 @@ fun PersonScreen(
                     text = { Text(if (person?.hidden == true) "Show group" else "Hide group") },
                     onClick = { menu = false; person?.let { viewModel.setHidden(it.personId, !it.hidden) } },
                 )
-                DropdownMenuItem(text = { Text("Delete group…") }, onClick = { menu = false; deleting = true })
             }
         },
         showSettings = selection.isEmpty(),
@@ -381,6 +419,15 @@ fun PersonScreen(
                     }
                 }
             } else {
+                // For the whole group, so that its faces needn't be selected one by one.
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { merging = true },
+                        Modifier.testTag("merge-group"),
+                        enabled = state.people.size > 1,
+                    ) { Text("Merge into\u2026") }
+                    OutlinedButton(onClick = { deleting = true }, Modifier.testTag("delete-group")) { Text("Delete group") }
+                }
                 Text(
                     "Long-press faces that don't belong, then say who they are.",
                     Modifier.padding(horizontal = 12.dp),
@@ -445,15 +492,106 @@ fun PersonScreen(
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
         )
     }
+    if (merging && person != null) {
+        MergeFlow(
+            person, state.people.filter { it.personId != personId }, state.media,
+            onMerge = { target ->
+                merging = false
+                // Leaving waits until the change is made; going at once could cut it short.
+                emptied = true
+                viewModel.merge(target, listOf(personId))
+            },
+            onDismiss = { merging = false },
+        )
+    }
     if (deleting) {
-        ConfirmDialog(
-            "Delete this group?",
-            "The name and face data for this group are deleted. Your photos and videos are not. These faces won't " +
-                "be grouped again unless you rebuild the face index.",
-            "Delete group",
-            onConfirm = { deleting = false; viewModel.delete(personId); onBack() },
+        DeleteGroupsDialog(
+            1,
+            onConfirm = { deleting = false; emptied = true; viewModel.delete(personId) },
             onDismiss = { deleting = false },
         )
+    }
+}
+
+@Composable
+private fun DeleteGroupsDialog(count: Int, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDialog(
+        if (count == 1) "Delete this group?" else "Delete $count groups?",
+        (if (count == 1) "The name and face data for this group are" else "The names and face data for these groups are") +
+            " deleted. Your photos and videos are not. These faces won't be grouped again unless you rebuild the " +
+            "face index.",
+        if (count == 1) "Delete" else "Delete groups",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
+}
+
+/** Chooses the group that [source] becomes part of, and asks once more, as it can't be undone in one step. */
+@Composable
+private fun MergeFlow(
+    source: PersonSummary,
+    others: List<PersonSummary>,
+    media: Map<String, LocalMediaEntity>,
+    onMerge: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var targetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val target = others.firstOrNull { it.personId == targetId }
+    if (target == null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Merge into which person?") },
+            text = {
+                LazyColumn(Modifier.fillMaxWidth()) {
+                    listItems(others, key = { it.personId }) { other ->
+                        PersonRow(other, media, "merge-into-${other.personId}") { targetId = other.personId }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("Merge with ${target.name ?: "this person"}?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        FaceImage(source.cover, media[source.cover.face.mediaKey], Modifier.size(64.dp).clip(CircleShape))
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, "into")
+                        FaceImage(target.cover, media[target.cover.face.mediaKey], Modifier.size(64.dp).clip(CircleShape))
+                    }
+                    val kept = target.name ?: source.name
+                    Text(
+                        "Every face in ${source.name ?: "this group"} moves to ${target.name ?: "the chosen group"}, " +
+                            "and only one group remains" + if (kept != null) ", named $kept." else ".",
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onMerge(target.personId) }, Modifier.testTag("confirm-merge")) { Text("Merge") }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        )
+    }
+}
+
+/** A group to choose in a dialog: its face, name and size. */
+@Composable
+private fun PersonRow(person: PersonSummary, media: Map<String, LocalMediaEntity>, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        FaceImage(person.cover, media[person.cover.face.mediaKey], Modifier.size(52.dp).clip(CircleShape))
+        Column {
+            Text(person.name ?: "Unnamed", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                Formats.counted(person.mediaKeys.size, "photo") + if (person.hidden) ", hidden" else "",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }
 
@@ -486,22 +624,7 @@ fun ReassignDialog(
                 }
                 if (others.isNotEmpty()) item { SectionTitle("Or choose the person") }
                 listItems(others, key = { it.personId }) { other ->
-                    val name = other.name ?: "Unnamed"
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onPerson(other.personId) }.padding(vertical = 6.dp)
-                            .testTag("reassign-to-${other.personId}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        FaceImage(other.cover, media[other.cover.face.mediaKey], Modifier.size(52.dp).clip(CircleShape))
-                        Column {
-                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                Formats.counted(other.mediaKeys.size, "photo") + if (other.hidden) ", hidden" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
+                    PersonRow(other, media, "reassign-to-${other.personId}") { onPerson(other.personId) }
                 }
             }
         },

@@ -3,6 +3,7 @@ package app.ptgallery.common
 import app.ptgallery.common.faces.FaceRejection
 import app.ptgallery.common.faces.FaceState
 import app.ptgallery.common.faces.PeopleEditor
+import app.ptgallery.common.faces.PersonState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -19,6 +20,12 @@ class PeopleMoveTest {
         assertEquals(setOf(FaceRejection(1, 10)), change.newRejections)
         assertEquals("an earlier \"not them\" is overruled", setOf(FaceRejection(1, 20)), change.clearedRejections)
         assertTrue(change.deletedPersonIds.isEmpty())
+    }
+
+    @Test fun `merging a group overrules an earlier "not them" for its faces`() {
+        val change = PeopleEditor.merge(PersonState(20, "Ben", false), listOf(PersonState(10, null, false)), faces)
+
+        assertEquals(setOf(FaceRejection(1, 20), FaceRejection(2, 20)), change.clearedRejections)
     }
 
     @Test fun `a group left without faces is deleted`() {

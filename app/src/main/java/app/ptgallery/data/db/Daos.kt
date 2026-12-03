@@ -450,6 +450,10 @@ interface FaceDao {
     @Query("DELETE FROM face_rejections WHERE faceId = :faceId AND personId = :personId")
     suspend fun deleteRejection(faceId: Long, personId: Long)
 
+    /** Whatever was "not one of [from]" is also "not [to]", once those groups are one. */
+    @Query("INSERT OR IGNORE INTO face_rejections (faceId, personId) SELECT faceId, :to FROM face_rejections WHERE personId IN (:from)")
+    suspend fun carryRejections(from: List<Long>, to: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addReclusterPending(items: List<FaceReclusterEntity>)
 

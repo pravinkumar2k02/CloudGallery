@@ -11,6 +11,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +33,7 @@ import app.ptgallery.faces.toBlob
 import app.ptgallery.testing.Harness
 import app.ptgallery.testing.content
 import app.ptgallery.ui.people.FaceSettingsScreen
+import app.ptgallery.ui.people.PeopleScreen
 import app.ptgallery.ui.people.PeopleViewModel
 import app.ptgallery.ui.people.PersonScreen
 import kotlinx.coroutines.Dispatchers
@@ -142,6 +144,63 @@ class FaceCorrectionsUiTest {
         compose.waitUntil(20_000) { faceCount() == 0 && wentBack }
         assertEquals(5, membersOf(ben))
         assertEquals(listOf(ben), runBlocking { app.database.faces().people().map { it.personId } })
+    }
+
+    private fun groupIds() = runBlocking { app.database.faces().people().map { it.personId } }
+
+    private fun showPerson(id: Long) = compose.setContent {
+        val state by viewModel.state.collectAsStateWithLifecycle()
+        PersonScreen(viewModel, state, id, {}, { wentBack = true })
+    }
+
+    @Test fun `a whole group merges into another from its own screen`() {
+        showPerson(ana)
+        compose.waitUntil(20_000) { faceCount() == 3 }
+        compose.onNodeWithTag("merge-group").performClick()
+        compose.onNodeWithTag("merge-into-$ben").performClick()
+        compose.onNodeWithText("Merge with Ben?").assertExists()
+        assertEquals("nothing changes before it is confirmed", 3, membersOf(ana))
+        compose.onNodeWithTag("confirm-merge").performClick()
+
+        compose.waitUntil(20_000) { faceCount() == 0 && wentBack }
+        assertEquals(5, membersOf(ben))
+        assertEquals(listOf(ben), groupIds())
+    }
+
+    @Test fun `a group is deleted from its own screen and the photos stay`() {
+        showPerson(ana)
+        compose.waitUntil(20_000) { faceCount() == 3 }
+        compose.onNodeWithTag("delete-group").performClick()
+        compose.onNodeWithText("Delete this group?").assertExists()
+        compose.onNodeWithText("Delete").performClick()
+
+        compose.waitUntil(20_000) { faceCount() == 0 && wentBack }
+        assertEquals(listOf(ben), groupIds())
+        assertEquals(5, runBlocking { app.database.localMedia().snapshot().size })
+    }
+
+    private fun tiles(description: String) = compose.onAllNodesWithContentDescription(description).fetchSemanticsNodes().size
+
+    @Test fun `one long press in the list is enough to merge or delete a group`() {
+        compose.setContent {
+            val state by viewModel.state.collectAsStateWithLifecycle()
+            PeopleScreen(viewModel, state, {}, {})
+        }
+        compose.waitUntil(20_000) { tiles("Ana, 3 photos") == 1 }
+        compose.onNodeWithContentDescription("Ana, 3 photos").performTouchInput { longClick() }
+        compose.onNodeWithTag("merge-selected").performClick()
+        compose.onNodeWithTag("merge-into-$ben").performClick()
+        compose.onNodeWithTag("confirm-merge").performClick()
+
+        compose.waitUntil(20_000) { tiles("Ben, 5 photos") == 1 }
+        assertEquals(listOf(ben), groupIds())
+
+        compose.onNodeWithContentDescription("Ben, 5 photos").performTouchInput { longClick() }
+        compose.onNodeWithTag("merge-selected").assertIsNotEnabled()
+        compose.onNodeWithTag("delete-selected").performClick()
+        compose.onNodeWithText("Delete").performClick()
+
+        compose.waitUntil(20_000) { tiles("Ben, 5 photos") == 0 && groupIds().isEmpty() }
     }
 
     @Test fun `grouping with the app closed can be switched off`() {
