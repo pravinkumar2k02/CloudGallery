@@ -1,12 +1,23 @@
 package app.ptgallery
 
 import android.app.Application
+import android.graphics.Color
 import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.StyleSpan
+import androidx.media3.common.text.Cue
 import app.ptgallery.common.gallery.PictureSize
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.ui.viewer.pictureTransform
+import app.ptgallery.ui.viewer.subtitleStyle
+import app.ptgallery.ui.viewer.withoutBackground
 import app.ptgallery.ui.viewer.subtitleTextSize
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -48,6 +59,25 @@ class VideoPictureTest {
         assertEquals(720 * fraction, subtitleTextSize(1600f, 720f, 1920f, 1080f), 0.1f)
         // An upright video fills an upright phone, but its text stays moderate.
         assertEquals(720 * fraction, subtitleTextSize(720f, 1600f, 1080f, 1920f), 0.1f)
+    }
+
+    @Test fun `subtitles have nothing behind them and keep the rest of their styling`() {
+        assertEquals(Color.TRANSPARENT, subtitleStyle.backgroundColor)
+        assertEquals(Color.TRANSPARENT, subtitleStyle.windowColor)
+        val text = SpannableString("Hallo").apply {
+            setSpan(BackgroundColorSpan(Color.BLACK), 0, 5, 0)
+            setSpan(StyleSpan(Typeface.ITALIC), 0, 5, 0)
+        }
+
+        val plain = withoutBackground(Cue.Builder().setText(text).setWindowColor(Color.BLACK).build())
+
+        val shown = plain.text as Spanned
+        assertEquals("Hallo", shown.toString())
+        assertEquals(0, shown.getSpans(0, shown.length, BackgroundColorSpan::class.java).size)
+        assertEquals(1, shown.getSpans(0, shown.length, StyleSpan::class.java).size)
+        assertFalse(plain.windowColorSet)
+        val simple = Cue.Builder().setText("Hallo").build()
+        assertSame(simple, withoutBackground(simple))
     }
 
     @Test fun `videos start as best fit`() {

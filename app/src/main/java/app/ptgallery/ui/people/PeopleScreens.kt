@@ -2,17 +2,21 @@ package app.ptgallery.ui.people
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -41,6 +47,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -74,6 +82,7 @@ import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.common.SkeletonGrid
 import app.ptgallery.ui.common.SwitchRow
+import app.ptgallery.ui.common.rememberBatteryAccess
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
@@ -160,7 +169,8 @@ private fun AnalysisNote(state: PeopleUiState, onAnalyseNow: () -> Unit) {
         analysis.engineFailed -> "Face analysis couldn't run just now. Tap Analyse now to try again."
         paused != null -> ErrorText.waiting(paused) + "."
         state.chargingOnly -> "Starts by itself while the phone is charging."
-        state.idleOnly -> "Starts by itself while the phone is idle."
+        state.idleOnly && state.whileClosed -> "Starts by itself while the phone is idle."
+        !state.whileClosed -> "Runs only while the app is open."
         else -> null
     }
     if (text != null) {
@@ -327,6 +337,10 @@ fun PersonScreen(
     var menu by remember { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
+    var reassigning by rememberSaveable { mutableStateOf(false) }
+    // Set once every face has been sent elsewhere, which leaves nothing to show here.
+    var emptied by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(emptied, person == null) { if (emptied && person == null && !state.loading) onBack() }
 
     ScreenScaffold(
         if (selection.isEmpty()) person?.name ?: "Unnamed person" else "${selection.size} faces selected",
@@ -362,12 +376,15 @@ fun PersonScreen(
                         onClick = { viewModel.split(personId, selection); selection = emptySet() },
                         enabled = selection.size < person.faces.size,
                     ) { Text("Move to new person") }
-                    OutlinedButton(onClick = { viewModel.removeFaces(personId, selection); selection = emptySet() }) {
+                    OutlinedButton(onClick = { reassigning = true }, Modifier.testTag("not-this-person")) {
                         Text("Not this person")
                     }
                 }
             } else {
-                Text("Long-press faces that don't belong, then split or remove them.", Modifier.padding(horizontal = 12.dp))
+                Text(
+                    "Long-press faces that don't belong, then say who they are.",
+                    Modifier.padding(horizontal = 12.dp),
+                )
             }
             LazyVerticalGrid(
                 GridCells.Adaptive(104.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp),
@@ -400,6 +417,24 @@ fun PersonScreen(
             }
         }
     }
+    if (reassigning && person != null && selection.isNotEmpty()) {
+        val all = selection.size >= person.faces.size
+        fun done() {
+            reassigning = false
+            emptied = all
+            selection = emptySet()
+        }
+        ReassignDialog(
+            count = selection.size,
+            others = state.people.filter { it.personId != personId },
+            media = state.media,
+            canStartNew = !all,
+            onPerson = { target -> viewModel.move(personId, target, selection); done() },
+            onNewPerson = { viewModel.split(personId, selection); done() },
+            onRemove = { viewModel.removeFaces(personId, selection); done() },
+            onDismiss = { reassigning = false },
+        )
+    }
     if (renaming) {
         var name by rememberSaveable { mutableStateOf(person?.name.orEmpty()) }
         AlertDialog(
@@ -422,6 +457,73 @@ fun PersonScreen(
     }
 }
 
+/** Asks who the selected faces really are, once the user has said who they aren't. */
+@Composable
+fun ReassignDialog(
+    count: Int,
+    others: List<PersonSummary>,
+    media: Map<String, LocalMediaEntity>,
+    canStartNew: Boolean,
+    onPerson: (Long) -> Unit,
+    onNewPerson: () -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (count == 1) "Who is this?" else "Who are these $count faces?") },
+        text = {
+            // One scrolling list, so every choice can be reached on a short screen.
+            LazyColumn(Modifier.fillMaxWidth().testTag("reassign-list")) {
+                if (canStartNew) {
+                    item { ChoiceRow("Someone new", "Starts a new group", Icons.Default.PersonAdd, onNewPerson) }
+                }
+                item {
+                    ChoiceRow(
+                        "Not sure", "Only removes ${if (count == 1) "it" else "them"} from this group",
+                        Icons.Default.PersonRemove, onRemove,
+                    )
+                }
+                if (others.isNotEmpty()) item { SectionTitle("Or choose the person") }
+                listItems(others, key = { it.personId }) { other ->
+                    val name = other.name ?: "Unnamed"
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onPerson(other.personId) }.padding(vertical = 6.dp)
+                            .testTag("reassign-to-${other.personId}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FaceImage(other.cover, media[other.cover.face.mediaKey], Modifier.size(52.dp).clip(CircleShape))
+                        Column {
+                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                Formats.counted(other.mediaKeys.size, "photo") + if (other.hidden) ", hidden" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun ChoiceRow(title: String, note: String, icon: ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) { Icon(icon, contentDescription = null) }
+        Column {
+            Text(title)
+            Text(note, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 @Composable
 fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack: () -> Unit) {
     val snackbar = remember { SnackbarHostState() }
@@ -436,6 +538,38 @@ fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack:
                 { on -> if (on && !state.disclosureAccepted) disclosure = true else viewModel.setEnabled(on) },
                 description = "Photos only, processed on this device. Videos are never analysed.",
             )
+            val background = rememberBatteryAccess()
+            SwitchRow(
+                "Group faces while the app is closed", state.whileClosed,
+                { on ->
+                    viewModel.setWhileClosed(on)
+                    if (on && state.enabled && !background.allowed) background.request()
+                },
+                Modifier.testTag("faces-while-closed"),
+                description = if (state.whileClosed) {
+                    "New photos are grouped with the app closed or the screen off, and again after the phone " +
+                        "restarts. A long run shows a notification. Nothing can run while the phone is switched off"
+                } else {
+                    "Faces are grouped only while the app is open"
+                },
+            )
+            if (state.enabled && state.whileClosed) {
+                if (!background.allowed) {
+                    Text(
+                        "Android may delay or stop this to save battery.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    )
+                    OutlinedButton(onClick = background.request, Modifier.testTag("faces-allow-background")) {
+                        Text("Allow background activity")
+                    }
+                }
+                Text(
+                    "Some phones also stop apps you swipe away. If grouping still waits for you to open the app, " +
+                        "turn on Autostart or unrestricted battery use in its settings.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                TextButton(onClick = background.openAppSettings) { Text("Open app settings") }
+            }
             SwitchRow(
                 "Analyse only while charging", state.chargingOnly,
                 { viewModel.setConstraints(it, state.idleOnly) },
@@ -443,6 +577,7 @@ fun FaceSettingsScreen(viewModel: PeopleViewModel, state: PeopleUiState, onBack:
             SwitchRow(
                 "Analyse only when the device is idle", state.idleOnly,
                 { viewModel.setConstraints(state.chargingOnly, it) },
+                enabled = state.whileClosed,
             )
             SwitchRow(
                 "Include people names in the encrypted backup index", state.includeInCatalog,

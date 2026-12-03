@@ -28,6 +28,9 @@ interface BackupScheduler {
     suspend fun backupNow()
     suspend fun upload(userInitiated: Boolean, delayMs: Long = 0)
     suspend fun scan()
+
+    /** Looks once more shortly, for anything that arrived while a woken run was still busy. */
+    fun scanAgain()
     suspend fun initialBackup()
     fun setPeriodic(enabled: Boolean)
 
@@ -41,10 +44,10 @@ interface BackupScheduler {
     fun restore(allowMobile: Boolean)
 
     /**
-     * Schedules face analysis. A run that is already waiting or working is left alone, unless
+     * Schedules face analysis. A run that is working or about to start is left alone, unless
      * [replace] asks for it to be restarted with new conditions.
      */
-    fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean = false)
+    suspend fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean = false)
 
     /** Analyses now because the user asked, without waiting for a charger or an idle phone. */
     fun faceIndexNow()
@@ -81,6 +84,21 @@ fun previewPolicy(runs: List<ScheduledRun>, wanted: Constraints): ExistingWorkPo
         // Nothing queued, backing off after an interruption, or waiting under old conditions.
         else -> ExistingWorkPolicy.REPLACE
     }
+}
+
+/**
+ * Whether to schedule face analysis. A run waiting longer and longer after interruptions is
+ * replaced, so that new photos aren't held back with it.
+ *
+ * @return how to schedule it, or null to leave what's there.
+ */
+fun facePolicy(runs: List<ScheduledRun>, replace: Boolean): ExistingWorkPolicy? {
+    if (replace) return ExistingWorkPolicy.REPLACE
+    val underWay = runs.any {
+        it.state == WorkInfo.State.RUNNING ||
+            ((it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED) && it.attempts == 0)
+    }
+    return if (underWay) null else ExistingWorkPolicy.REPLACE
 }
 
 object WorkConstraints {
@@ -185,6 +203,12 @@ class WorkManagerBackupScheduler(
         workManager.enqueueUniqueWork(SCAN, policy, request<MediaScanWorker>())
     }
 
+    override fun scanAgain() {
+        workManager.enqueueUniqueWork(
+            RESCAN, ExistingWorkPolicy.REPLACE, request<MediaScanWorker>(delayMs = RESCAN_DELAY_MS),
+        )
+    }
+
     override suspend fun initialBackup() {
         workManager.enqueueUniqueWork(INITIAL, ExistingWorkPolicy.KEEP, request<InitialBackupWorker>())
     }
@@ -208,8 +232,9 @@ class WorkManagerBackupScheduler(
         val constraints = Constraints.Builder()
             .addContentUriTrigger(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true)
             .addContentUriTrigger(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-            .setTriggerContentUpdateDelay(1, TimeUnit.MINUTES)
-            .setTriggerContentMaxDelay(10, TimeUnit.MINUTES)
+            .setTriggerContentUpdateDelay(NEW_MEDIA_DELAY_SECONDS, TimeUnit.SECONDS)
+            // Photos arriving one after another can't put it off for longer than this.
+            .setTriggerContentMaxDelay(NEW_MEDIA_MAX_DELAY_SECONDS, TimeUnit.SECONDS)
             .build()
         val trigger = OneTimeWorkRequestBuilder<MediaScanWorker>()
             .setConstraints(constraints)
@@ -217,15 +242,18 @@ class WorkManagerBackupScheduler(
             .build()
         // Appending lets the running worker re-arm itself. Anyone else leaves a waiting one be;
         // up to 1.3.1 every app start added another to the chain.
-        workManager.cancelUniqueWork(OLD_CONTENT_TRIGGER)
+        cancelOldWatches()
         val policy = if (rearm) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP
         workManager.enqueueUniqueWork(CONTENT_TRIGGER, policy, trigger)
     }
 
     override fun stopWatchingMedia() {
-        workManager.cancelUniqueWork(OLD_CONTENT_TRIGGER)
+        cancelOldWatches()
         workManager.cancelUniqueWork(CONTENT_TRIGGER)
     }
+
+    /** Waits left by older versions keep their old delays, so they're dropped, not kept. */
+    private fun cancelOldWatches() = OLD_CONTENT_TRIGGERS.forEach { workManager.cancelUniqueWork(it) }
 
     override fun restore(allowMobile: Boolean) {
         workManager.enqueueUniqueWork(
@@ -283,14 +311,16 @@ class WorkManagerBackupScheduler(
         workManager.cancelUniqueWork(openName(objectId))
     }
 
-    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) {
+    override suspend fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) {
+        val runs = workManager.getWorkInfosForUniqueWorkFlow(FACES).first()
+            .map { ScheduledRun(it.state, it.runAttemptCount, it.constraints) }
+        // The app asks again on every media change; replacing each time would cancel the run.
+        val policy = facePolicy(runs, replace) ?: return
         val constraints = Constraints.Builder()
             .setRequiresCharging(chargingOnly)
             .setRequiresDeviceIdle(idleOnly)
             .setRequiresBatteryNotLow(true)
             .build()
-        // The app asks again on every media change; replacing would cancel the run each time.
-        val policy = if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         workManager.enqueueUniqueWork(FACES, policy, request<FaceIndexWorker>(constraints))
     }
 
@@ -312,11 +342,19 @@ class WorkManagerBackupScheduler(
     companion object {
         const val UPLOAD = "ptg-upload"
         const val SCAN = "ptg-scan"
+        const val RESCAN = "ptg-scan-again"
+
+        /** How long after a photo or video appears the closed app looks for it. */
+        const val NEW_MEDIA_DELAY_SECONDS = 5L
+        const val NEW_MEDIA_MAX_DELAY_SECONDS = 30L
+        private const val RESCAN_DELAY_MS = 10_000L
+
         const val INITIAL = "ptg-initial"
         const val PERIODIC = "ptg-periodic"
         const val CLEANUP = "ptg-cleanup"
-        const val CONTENT_TRIGGER = "ptg-media-watch"
-        private const val OLD_CONTENT_TRIGGER = "ptg-media-trigger"
+        /** Renamed whenever its delays change, so that an update replaces the wait already queued. */
+        const val CONTENT_TRIGGER = "ptg-media-watch-5s"
+        private val OLD_CONTENT_TRIGGERS = listOf("ptg-media-trigger", "ptg-media-watch")
         const val RESTORE = "ptg-restore"
         const val FACES = "ptg-faces"
         const val SYNC = "ptg-sync"

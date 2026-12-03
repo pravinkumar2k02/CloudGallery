@@ -287,7 +287,7 @@ fun VideoPlayer(
                     .inflate(R.layout.view_player, FrameLayout(viewContext), false) as PlayerView
             },
             update = { view ->
-                view.player = player
+                view.attach(player)
                 // The screen mustn't dim or lock in the middle of a video.
                 view.keepScreenOn = playing
                 view.showPicture(area, video.width * video.pixelWidthHeightRatio, video.height.toFloat(), aspect, rotation)

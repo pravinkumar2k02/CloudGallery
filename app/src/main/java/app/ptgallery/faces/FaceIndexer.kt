@@ -34,6 +34,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -78,6 +79,7 @@ class FaceIndexer(
     private val clock: () -> Long,
     private val quality: FaceQualityPolicy = FaceQualityPolicy(),
     private val clusterer: FaceClusterer = FaceClusterer(),
+    private val appOpen: () -> Boolean = { true },
 ) {
     private val mutex = Mutex()
     val modelId: String get() = embedder.model.id
@@ -116,7 +118,8 @@ class FaceIndexer(
                             if (!current.faceGroupingEnabled) return@withContext IndexResult(processed, found)
                             val waiting = blockingReason(current, userStarted)
                             if (waiting != null) {
-                                outcome = FaceIndexStatus(pausedBy = waiting)
+                                // Nobody sees a closed app's status, and opening it starts again.
+                                if (waiting != WaitReason.APP_CLOSED) outcome = FaceIndexStatus(pausedBy = waiting)
                                 return@withContext IndexResult(processed, found, waiting)
                             }
                             try {
@@ -148,14 +151,27 @@ class FaceIndexer(
             }
         }
 
-    /** Heat, battery saver and low battery pause analysis however it was started. */
-    private fun blockingReason(current: AppSettings, userStarted: Boolean): WaitReason? = ConditionEvaluator.blockingReason(
-        conditions.current(),
-        ConditionSettings(
-            onlyWhileCharging = current.faceIndexChargingOnly && !userStarted,
-            minimumBatteryPercent = if (userStarted) USER_BATTERY_PERCENT else AUTOMATIC_BATTERY_PERCENT,
-        ),
-    )
+    /**
+     * Heat, battery saver and low battery pause analysis however it was started, and so does
+     * closing the app when the user wants grouping only while it's open.
+     */
+    private fun blockingReason(current: AppSettings, userStarted: Boolean): WaitReason? {
+        if (!current.faceGroupingWhileClosed && !appOpen()) return WaitReason.APP_CLOSED
+        return ConditionEvaluator.blockingReason(
+            conditions.current(),
+            ConditionSettings(
+                onlyWhileCharging = current.faceIndexChargingOnly && !userStarted,
+                minimumBatteryPercent = if (userStarted) USER_BATTERY_PERCENT else AUTOMATIC_BATTERY_PERCENT,
+            ),
+        )
+    }
+
+    /** How many photos still have to be looked at. */
+    suspend fun pendingCount(): Int {
+        val media = database.localMedia()
+        val all = media.observeFaceEligibleCount(STILL_TYPES).first()
+        return (all - media.observeFaceIndexedCount(modelId, STILL_TYPES).first()).coerceAtLeast(0)
+    }
 
     /**
      * Versions up to 1.2.0 closed the detector after the first run and then marked every later

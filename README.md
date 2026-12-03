@@ -22,12 +22,20 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   over the size limit. With *Manual backup only*, nothing uploads until you tap *Back up now*.
 * **Back up while the app is closed** (Settings → Network, battery and storage; on by
   default). On: new photos and videos are backed up with the app closed or the screen off, and
-  after the phone restarts. The app asks Android to exempt it from battery optimisation;
+  after the phone restarts. A new file is looked for about 5 seconds after it appears (up to
+  1.5.0, a minute). The app asks Android to exempt it from battery optimisation;
   without that, Android may delay the work. Off: backup runs only while the app is on screen,
   and stops part way if you leave it. Nothing can run while the phone is switched off, after
   *Force stop*, or where the phone maker's battery manager blocks it (allow Autostart or
   unrestricted battery use there). Up to 1.3.1, a photo taken after you swiped the app away
   often waited until you opened the app.
+* **Group faces while the app is closed** (People → face grouping options; on by default). On:
+  new photos are grouped with the app closed or the screen off, a long run shows a
+  notification, and an interrupted one carries on. Off: faces are grouped only while the app is
+  on screen. The same Android limits as for backup apply.
+* **Correcting faces:** open a group, long-press a wrong face and tap *Not this person*. The app
+  asks who it is: another group, someone new, or not sure (which only takes it out). Later
+  grouping keeps your answer.
 * ***Back up now*** checks the phone again and queues everything without a backup, including
   files you removed from the upload queue. It then says what it queued, or why nothing was.
 * **Backup-size limit** (Settings → Network, battery and storage): only photos and videos at
@@ -67,8 +75,8 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   2.35:1, 2.39:1, 5:4 and original size); hold it to pick from a list. The choice is kept for
   later videos. *Audio and subtitles*
   chooses a sound track or subtitle track, turns subtitles off, or adds an SRT, VTT, ASS or
-  TTML file. The controls and the system bars hide while playing, and a single tap brings them
-  back.
+  TTML file. Subtitles are white with a dark outline and nothing behind them. The controls and
+  the system bars hide while playing, and a single tap brings them back.
 * **Sorting** on Photos, Videos and album screens: newest, oldest, largest or smallest first,
   or by name, plus longest or shortest where everything is a video. Each of the three keeps its
   own choice, the viewer swipes in the same order, and size sorts show each file's size.
@@ -264,8 +272,8 @@ switch. Android Data Saver is respected.
   delete and rebuild exist. Automatic grouping never moves a face you've placed.
 * Quality filtering uses face size, head pose, landmark visibility and sharpness, because
   ML Kit's face detector reports no confidence score.
-* Analysis starts by itself (it pauses on low battery, heat and battery saver), and *Analyse
-  now* on the People tab starts it at once. Versions up to 1.2.0 stopped finding faces after
+* Analysis starts by itself (it pauses on low battery, heat and battery saver), with the app
+  closed too unless you turn that off, and *Analyse now* on the People tab starts it at once. Versions up to 1.2.0 stopped finding faces after
   their first run; 1.3.0 analyses the affected photos again, keeping groups and names.
 * All processing is on the device. Face images aren't stored. Embeddings and names are in
   the encrypted database. Only names and membership, never face data, can go into the
@@ -288,7 +296,8 @@ switch. Android Data Saver is respected.
   battery settings.
 * Android 12+ can refuse to start a foreground service from the background. The upload then
   runs in the normal, time-limited background window and continues later.
-* Android 15+ limits `dataSync` foreground services to about 6 hours in 24. WorkManager stops
+* Android 15+ limits `dataSync` foreground services (backup, and long face-grouping runs) to
+  about 6 hours in 24. WorkManager stops
   the service when the limit is reached; after that, backup continues in the shorter
   background windows Android allows and resumes at the last confirmed part. A very large
   first backup can therefore take more than a day.
@@ -345,6 +354,15 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.6.0** (clear subtitle background, 5-second pickup of new files, face grouping with the
+app closed and the *Not this person* choices), all 319 JVM tests pass (app 202, `core-common`
+72, `core-crypto` 45). The signed release APK, offline on an Android 16 emulator and updated
+from 1.5.0: the sample video's subtitles show with no box; the closed app woke about 4 to 5
+seconds after a new photo was added; with the battery exemption granted, 150 added photos were
+analysed with the app closed under the progress notification; *Not this person* moved a face to
+the chosen group. An upload after the shorter delay wasn't run there (never signed in), and
+grouping with the new switch off is covered by tests only. Not tried on a physical phone.
 
 For **1.5.0** (aspect ratios in the video player), 308 JVM tests pass (app 194, `core-common`
 69, `core-crypto` 45). The signed release APK, offline on an Android 16 emulator with the

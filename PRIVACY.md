@@ -3,11 +3,15 @@
 Cloud Gallery is an independent app (1.0.0 was called Private Telegram Gallery). It is not made or endorsed by Telegram or
 Google. There is no developer server: the app talks only to Telegram, using your own account.
 
-## When backup runs
+## What runs while the app is closed
 
 With *Back up while the app is closed* on, the app connects to Telegram in the background to
 upload new items, within your network settings. With it off, uploads happen only while the app
 is on screen.
+
+If face grouping is on, *Group faces while the app is closed* lets it carry on in the
+background too. It runs entirely on the phone and sends nothing anywhere. With it off, faces
+are grouped only while the app is on screen.
 
 ## What stays on your phone
 

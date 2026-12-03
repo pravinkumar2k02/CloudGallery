@@ -447,6 +447,9 @@ interface FaceDao {
     @Query("DELETE FROM face_rejections WHERE faceId IN (:faceIds)")
     suspend fun deleteRejections(faceIds: List<Long>)
 
+    @Query("DELETE FROM face_rejections WHERE faceId = :faceId AND personId = :personId")
+    suspend fun deleteRejection(faceId: Long, personId: Long)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addReclusterPending(items: List<FaceReclusterEntity>)
 

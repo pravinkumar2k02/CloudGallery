@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Cloud Gallery</string>
-    <string name="channel_progress">Backup and restore progress</string>
+    <string name="channel_progress">Backup, restore and face grouping progress</string>
     <string name="channel_attention">Backup needs attention</string>
     <string name="notification_backup_title">Encrypted backup</string>
     <string name="notification_restore_title">Restoring from backup</string>
     <string name="notification_sync_title">Loading your backup</string>
     <string name="notification_recovery_title">Recovery scan</string>
     <string name="notification_preparing">Preparing…</string>
+    <string name="notification_faces_title">Grouping faces on this phone</string>
+    <string name="notification_faces_progress">%1$d of %2$d photos</string>
     <string name="notification_progress">Backed up: %1$d · In queue: %2$d</string>
     <string name="notification_attention_title">Backup needs attention</string>
     <string name="action_pause">Pause</string>

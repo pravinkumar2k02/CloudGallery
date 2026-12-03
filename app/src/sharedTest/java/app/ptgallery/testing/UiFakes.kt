@@ -70,6 +70,8 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
 
     override suspend fun scan() = record("scan")
 
+    override fun scanAgain() = record("scanAgain")
+
     override suspend fun initialBackup() = record("initialBackup")
 
     override fun setPeriodic(enabled: Boolean) = record("periodic=$enabled")
@@ -83,7 +85,7 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
         scope.launch { harness().restore.runPending(allowMobile) }
     }
 
-    override fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) = record("faces")
+    override suspend fun faceIndex(chargingOnly: Boolean, idleOnly: Boolean, replace: Boolean) = record("faces")
 
     override fun faceIndexNow() = record("facesNow")
 

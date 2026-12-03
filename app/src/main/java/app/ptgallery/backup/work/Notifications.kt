@@ -78,6 +78,11 @@ class BackupNotifications(private val context: Context) {
         progress(context.getString(R.string.notification_restore_title), text, percent, stopWork(workId), false),
     )
 
+    fun facesForeground(workId: UUID, text: String, percent: Int?): ForegroundInfo = foreground(
+        FACES_ID,
+        progress(context.getString(R.string.notification_faces_title), text, percent, stopWork(workId), false),
+    )
+
     /** Cancel goes through the app, so the run is recorded as cancelled rather than interrupted. */
     fun taskForeground(kind: RemoteTaskKind, text: String, percent: Int?): ForegroundInfo {
         val sync = kind == RemoteTaskKind.SYNC
@@ -126,6 +131,7 @@ class BackupNotifications(private val context: Context) {
         const val ATTENTION_ID = 43
         const val SYNC_ID = 44
         const val RECOVERY_ID = 45
+        const val FACES_ID = 46
         private const val TASK_REQUEST_CODE = 10
     }
 }

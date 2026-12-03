@@ -26,6 +26,7 @@ data class PeopleUiState(
     val enabled: Boolean = false,
     val chargingOnly: Boolean = false,
     val idleOnly: Boolean = false,
+    val whileClosed: Boolean = true,
     val analysis: FaceIndexStatus = FaceIndexStatus(),
     val includeInCatalog: Boolean = true,
     val people: List<PersonSummary> = emptyList(),
@@ -66,6 +67,7 @@ class PeopleViewModel @Inject constructor(
             enabled = current.faceGroupingEnabled,
             chargingOnly = current.faceIndexChargingOnly,
             idleOnly = current.faceIndexIdleOnly,
+            whileClosed = current.faceGroupingWhileClosed,
             includeInCatalog = current.includePeopleInCatalog,
             people = photoGroups(people, media),
             media = media,
@@ -108,7 +110,7 @@ class PeopleViewModel @Inject constructor(
     private suspend fun schedule() {
         val current = settings.current()
         if (current.faceGroupingEnabled) {
-            scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly, replace = true)
+            scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexNeedsIdle, replace = true)
         }
     }
 
@@ -124,6 +126,12 @@ class PeopleViewModel @Inject constructor(
     fun setEnabled(enabled: Boolean) = action {
         settings.update { it.copy(faceGroupingEnabled = enabled) }
         if (enabled) schedule() else scheduler.cancelFaceIndex()
+    }
+
+    /** Whether grouping carries on with the app closed, or only runs while it's open. */
+    fun setWhileClosed(on: Boolean) = action {
+        settings.update { it.copy(faceGroupingWhileClosed = on) }
+        schedule()
     }
 
     fun setConstraints(chargingOnly: Boolean, idleOnly: Boolean) = action {
@@ -143,6 +151,10 @@ class PeopleViewModel @Inject constructor(
     fun merge(targetId: Long, sources: List<Long>) = action("Groups merged") { repository.merge(targetId, sources) }
 
     fun split(personId: Long, faceIds: Set<Long>) = action("Moved to a new group") { repository.split(personId, faceIds) }
+
+    fun move(personId: Long, targetId: Long, faceIds: Set<Long>) = action("Moved to the chosen person") {
+        repository.move(personId, targetId, faceIds)
+    }
 
     fun removeFaces(personId: Long, faceIds: Set<Long>) =
         action("Removed from this person") { repository.removeFaces(personId, faceIds) }

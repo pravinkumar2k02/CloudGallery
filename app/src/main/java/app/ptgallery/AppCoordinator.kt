@@ -88,18 +88,18 @@ class AppCoordinator(
         }
         // What runs while the app is closed: the periodic check and the wait for new photos.
         scope.launch(failures) {
-            settings.settings.map { it.backupWhileClosed to (it.cloudBackupEnabled && it.periodicBackup) }
+            settings.settings.map { it.watchesWhileClosed to it.checksPeriodically }
                 .distinctUntilChanged()
-                .collect { (whileClosed, periodic) ->
-                    scheduler.setPeriodic(whileClosed && periodic)
-                    if (whileClosed) scheduler.watchForNewMedia() else scheduler.stopWatchingMedia()
+                .collect { (watch, periodic) ->
+                    scheduler.setPeriodic(periodic)
+                    if (watch) scheduler.watchForNewMedia() else scheduler.stopWatchingMedia()
                 }
         }
         // Looks once on every start. After the app is swiped away, WorkManager takes it to have
         // been force-stopped and drops the very job that woke it for a new photo.
         scope.launch(failures) {
             val current = settings.current()
-            if (current.cloudBackupEnabled && current.backupWhileClosed) scheduler.scan()
+            if ((current.cloudBackupEnabled && current.backupWhileClosed) || current.facesWhileClosed) scheduler.scan()
         }
 
         // Telegram is taken offline in the background unless uploads are allowed or work the user
@@ -177,7 +177,9 @@ class AppCoordinator(
         if (current.cloudBackupEnabled && current.autoBackupNewMedia && repository.get().enqueueEligible() > 0) {
             scheduler.upload(userInitiated = false)
         }
-        if (current.faceGroupingEnabled) scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly)
+        if (current.facesWhileClosed || (current.faceGroupingEnabled && foreground.value)) {
+            scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexNeedsIdle)
+        }
     }
 
     private fun observeMedia() {

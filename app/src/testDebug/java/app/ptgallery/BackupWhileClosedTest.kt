@@ -3,7 +3,12 @@ package app.ptgallery
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.WorkInfo
 import app.ptgallery.backup.RunResult
+import app.ptgallery.backup.work.ScheduledRun
+import app.ptgallery.backup.work.facePolicy
 import app.ptgallery.common.backup.NetworkSnapshot
 import app.ptgallery.common.model.BackupStatus
 import app.ptgallery.common.model.MediaKind
@@ -34,6 +39,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -148,6 +155,40 @@ class BackupWhileClosedTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun `face grouping watches for new photos even when backup waits for the app`() = runBlocking {
+        app.settings.update { it.copy(backupWhileClosed = false, faceGroupingEnabled = true) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            coordinator(scope).start()
+            awaitCall("scan")
+            awaitCall("watch")
+            awaitCall("periodic=true")
+
+            app.scheduler.calls.clear()
+            app.settings.update { it.copy(faceGroupingWhileClosed = false) }
+            awaitCall("stopWatching")
+            awaitCall("periodic=false")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `waiting for an idle phone only applies to grouping with the app closed`() {
+        val idle = AppSettings(faceGroupingEnabled = true, faceIndexIdleOnly = true)
+        assertTrue(idle.faceIndexNeedsIdle)
+        assertFalse(idle.copy(faceGroupingWhileClosed = false).faceIndexNeedsIdle)
+    }
+
+    @Test fun `new photos aren't held back by an analysis that is waiting after interruptions`() {
+        fun run(state: WorkInfo.State, attempts: Int = 0) = ScheduledRun(state, attempts, Constraints.NONE)
+        assertEquals(ExistingWorkPolicy.REPLACE, facePolicy(emptyList(), replace = false))
+        assertNull(facePolicy(listOf(run(WorkInfo.State.RUNNING, 3)), replace = false))
+        assertNull(facePolicy(listOf(run(WorkInfo.State.ENQUEUED)), replace = false))
+        assertEquals(ExistingWorkPolicy.REPLACE, facePolicy(listOf(run(WorkInfo.State.ENQUEUED, 2)), replace = false))
+        assertEquals(ExistingWorkPolicy.REPLACE, facePolicy(listOf(run(WorkInfo.State.SUCCEEDED)), replace = false))
+        assertEquals(ExistingWorkPolicy.REPLACE, facePolicy(listOf(run(WorkInfo.State.RUNNING)), replace = true))
     }
 
     @Test fun `turned off, a closed app doesn't keep telegram online`() {

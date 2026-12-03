@@ -1,7 +1,11 @@
 package app.ptgallery.ui.viewer
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Matrix
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
 import android.util.TypedValue
 import android.view.TextureView
 import android.view.accessibility.CaptioningManager
@@ -27,7 +31,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.annotation.OptIn
+import androidx.media3.common.Player
+import androidx.media3.common.text.Cue
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
 import app.ptgallery.common.gallery.PictureSize
@@ -39,6 +47,52 @@ class VideoPreferences(val aspect: VideoAspect, val setAspect: (VideoAspect) -> 
 
 /** Absent in previews and tests, where a choice lasts only as long as the player. */
 val LocalVideoPreferences = compositionLocalOf<VideoPreferences?> { null }
+
+/**
+ * Subtitles are white letters with a dark outline and nothing behind them. The player's own
+ * default is a black box.
+ */
+@OptIn(UnstableApi::class)
+val subtitleStyle = CaptionStyleCompat(
+    Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null,
+)
+
+/** [cue] without the box some subtitle formats paint behind their words; other styling stays. */
+@OptIn(UnstableApi::class)
+fun withoutBackground(cue: Cue): Cue {
+    val text = cue.text
+    val boxed = text is Spanned && text.getSpans(0, text.length, BackgroundColorSpan::class.java).isNotEmpty()
+    if (!boxed && !cue.windowColorSet) return cue
+    val plain = cue.buildUpon().clearWindowColor()
+    if (boxed) {
+        plain.setText(
+            SpannableString(text).apply { getSpans(0, length, BackgroundColorSpan::class.java).forEach(::removeSpan) },
+        )
+    }
+    return plain.build()
+}
+
+/**
+ * Gives the player view [player], with transparent subtitles. The view shows each line itself
+ * first, so this must listen after it.
+ */
+@OptIn(UnstableApi::class)
+fun PlayerView.attach(player: Player) {
+    if (this.player === player) return
+    this.player = player
+    subtitleView?.setStyle(subtitleStyle)
+    fun show(cues: List<Cue>) {
+        subtitleView?.setCues(cues.map(::withoutBackground))
+    }
+    show(player.currentCues.cues)
+    player.addListener(
+        object : Player.Listener {
+            override fun onCues(cueGroup: CueGroup) {
+                if (this@attach.player === player) show(cueGroup.cues)
+            }
+        },
+    )
+}
 
 /**
  * Draws the video at its place on screen. The video view covers the whole player and only the

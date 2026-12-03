@@ -341,6 +341,54 @@ class FacePipelineTest {
         assertEquals(null, indexer.status.value.pausedBy)
     }
 
+    @Test fun `a face moved to another person stays there through regrouping`() = runBlocking {
+        indexer.indexPending()
+        val (a, b) = groups()
+        val face = a.faces.first().face.faceId
+        // Taken out by mistake, then put back where it was.
+        val wrong = people.split(a.personId, setOf(face))
+        people.move(wrong, a.personId, setOf(face))
+        assertTrue(groups().none { it.personId == wrong })
+        assertTrue(app.database.faces().rejections().none { it.faceId == face && it.personId == a.personId })
+
+        people.move(a.personId, b.personId, setOf(face))
+        indexer.regroup()
+
+        assertTrue(groups().first { it.personId == b.personId }.faces.any { it.face.faceId == face })
+        assertTrue(groups().none { group -> group.personId != b.personId && group.faces.any { it.face.faceId == face } })
+    }
+
+    private fun indexerWhenOpen(open: () -> Boolean) = FaceIndexer(
+        app.database, frames, detector, embedder, app.conditions, app.settings, Dispatchers.Unconfined, { 1L },
+        FaceQualityPolicy(), appOpen = open,
+    )
+
+    @Test fun `grouping carries on with the app closed unless that is turned off`() = runBlocking {
+        var open = false
+        val gated = indexerWhenOpen { open }
+        app.settings.update { it.copy(faceGroupingWhileClosed = false) }
+
+        val closed = gated.indexPending(userStarted = true)
+
+        assertEquals(WaitReason.APP_CLOSED, closed.stoppedBy)
+        assertEquals(0, closed.processed)
+        assertEquals(null, gated.status.value.pausedBy)
+        assertEquals(6, gated.pendingCount())
+        // Closing the app part way stops it, and opening it carries on.
+        open = true
+        val part = gated.indexPending { done -> if (done == 2) open = false }
+        assertEquals(2, part.processed)
+        assertEquals(WaitReason.APP_CLOSED, part.stoppedBy)
+        open = true
+        assertEquals(4, gated.indexPending().processed)
+        assertEquals(0, gated.pendingCount())
+
+        open = false
+        app.settings.update { it.copy(faceGroupingWhileClosed = true) }
+        app.database.localMedia().clearFaceModels()
+        assertEquals(6, gated.indexPending().processed)
+    }
+
     @Test fun `embeddings round trip through storage bytes`() {
         val vector = FloatArray(192) { it / 192f - 0.5f }
         assertArrayEquals(vector, vector.toBlob().toEmbedding(), 0f)

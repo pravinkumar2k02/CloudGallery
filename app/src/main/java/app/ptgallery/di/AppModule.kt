@@ -386,7 +386,11 @@ object AppModule {
         conditions: DeviceConditionsProvider,
         settings: SettingsStore,
         clock: Clock,
-    ) = FaceIndexer(database, frames, detector, embedder, conditions, settings, Dispatchers.Default, clock::now)
+        visibility: AppVisibility,
+    ) = FaceIndexer(
+        database, frames, detector, embedder, conditions, settings, Dispatchers.Default, clock::now,
+        appOpen = { visibility.visible.value },
+    )
 
     @Provides @Singleton
     fun people(database: PtgDatabase, settings: SettingsStore, clock: Clock) =

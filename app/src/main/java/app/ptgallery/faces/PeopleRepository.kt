@@ -61,6 +61,7 @@ class PeopleRepository(
                 faces.upsertRef(it.copy(personId = update.personId, userAssigned = update.userAssigned))
             }
         }
+        change.clearedRejections.forEach { faces.deleteRejection(it.faceId, it.personId) }
         faces.insertRejections(change.newRejections.map { FaceRejectionEntity(it.faceId, it.personId) })
         change.renamed.forEach { (id, name) -> faces.updatePerson(person(id).copy(name = name)) }
         if (change.deletedPersonIds.isNotEmpty()) faces.deletePeople(change.deletedPersonIds.toList())
@@ -89,6 +90,12 @@ class PeopleRepository(
         // A failed rule check rolls the new group back with the transaction.
         apply(PeopleEditor.split(personId, newId, faceIds, states))
         newId
+    }
+
+    /** The user says [faceIds] are not [personId] but [targetId]. */
+    suspend fun move(personId: Long, targetId: Long, faceIds: Set<Long>) = database.withTransaction {
+        person(targetId)
+        apply(PeopleEditor.move(personId, targetId, faceIds, faceStates()))
     }
 
     suspend fun removeFaces(personId: Long, faceIds: Set<Long>) = database.withTransaction {

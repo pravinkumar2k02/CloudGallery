@@ -12,6 +12,8 @@ data class PeopleChange(
     val newRejections: Set<FaceRejection> = emptySet(),
     val deletedPersonIds: Set<Long> = emptySet(),
     val renamed: Map<Long, String?> = emptyMap(),
+    /** Earlier "not that person" corrections the user has now overruled. */
+    val clearedRejections: Set<FaceRejection> = emptySet(),
 )
 
 /** Pure user-correction rules. The repository applies the resulting change set atomically. */
@@ -43,6 +45,23 @@ object PeopleEditor {
         return PeopleChange(
             faceUpdates = selected.map { it.copy(personId = newPersonId, userAssigned = true) },
             newRejections = selected.map { FaceRejection(it.faceId, personId) }.toSet(),
+        )
+    }
+
+    /**
+     * Moves [faceIds] from [personId] to [targetId], a group that already exists, because the user
+     * says that's who they are. A group left without faces is deleted.
+     */
+    fun move(personId: Long, targetId: Long, faceIds: Set<Long>, faces: List<FaceState>): PeopleChange {
+        require(personId != targetId) { "The faces are already in that group" }
+        val members = faces.filter { it.personId == personId }
+        val selected = members.filter { it.faceId in faceIds }
+        require(selected.isNotEmpty()) { "No faces selected" }
+        return PeopleChange(
+            faceUpdates = selected.map { it.copy(personId = targetId, userAssigned = true) },
+            newRejections = selected.map { FaceRejection(it.faceId, personId) }.toSet(),
+            clearedRejections = selected.map { FaceRejection(it.faceId, targetId) }.toSet(),
+            deletedPersonIds = if (selected.size == members.size) setOf(personId) else emptySet(),
         )
     }
 

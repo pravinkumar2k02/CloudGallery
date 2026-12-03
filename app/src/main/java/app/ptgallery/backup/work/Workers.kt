@@ -16,6 +16,7 @@ import app.ptgallery.common.error.AppException
 import app.ptgallery.common.model.WaitReason
 import app.ptgallery.common.telegram.TelegramAuthState
 import app.ptgallery.common.telegram.TelegramGateway
+import app.ptgallery.core.AppVisibility
 import app.ptgallery.data.db.PtgDatabase
 import app.ptgallery.data.db.RemoteTaskKind
 import app.ptgallery.data.media.MediaScanner
@@ -91,21 +92,29 @@ class MediaScanWorker @AssistedInject constructor(
     private val repository: BackupRepository,
     private val settings: SettingsStore,
     private val scheduler: BackupScheduler,
+    private val visibility: AppVisibility,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
         val result = try {
-            if (scanAndQueue(scanner, repository, settings)) scheduler.upload(userInitiated = false)
+            val queued = scanAndQueue(scanner, repository, settings)
             val current = settings.current()
-            if (current.faceGroupingEnabled) scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexIdleOnly)
+            val open = visibility.visible.value
+            // Woken only to group faces, it leaves uploading until the app is open.
+            if (queued && (current.backupWhileClosed || open)) scheduler.upload(userInitiated = false)
+            if (current.facesWhileClosed || (current.faceGroupingEnabled && open)) {
+                scheduler.faceIndex(current.faceIndexChargingOnly, current.faceIndexNeedsIdle)
+            }
             Result.success()
         } catch (e: AppException) {
             if (e.error != AppError.MediaPermissionRevoked && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
         }
         // A content trigger fires once, so it is re-armed after each run.
         if (inputData.getBoolean(WorkManagerBackupScheduler.KEY_CONTENT_TRIGGER, false) &&
-            settings.current().backupWhileClosed
+            settings.current().watchesWhileClosed
         ) {
             scheduler.watchForNewMedia(rearm = true)
+            // Nothing watches until this run has ended.
+            scheduler.scanAgain()
         }
         return result
     }
@@ -119,7 +128,8 @@ class PeriodicBackupWorker @AssistedInject constructor(
     private val settings: SettingsStore,
 ) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        if (settings.current().cloudBackupEnabled) scheduler.scan()
+        val current = settings.current()
+        if (current.cloudBackupEnabled || current.facesWhileClosed) scheduler.scan()
         return Result.success()
     }
 }
@@ -409,17 +419,56 @@ class RemoteTaskCancelReceiver : BroadcastReceiver() {
     }
 }
 
+/**
+ * Groups faces. With the app allowed to carry on when closed, a long run shows a notification,
+ * so that Android lets it finish instead of cutting it off after a few minutes.
+ */
 @HiltWorker
 class FaceIndexWorker @AssistedInject constructor(
     @Assisted context: Context,
     @Assisted parameters: WorkerParameters,
     private val indexer: FaceIndexer,
+    private val settings: SettingsStore,
+    private val notifications: BackupNotifications,
+    private val clock: app.ptgallery.di.Clock,
 ) : CoroutineWorker(context, parameters) {
+    override suspend fun getForegroundInfo(): ForegroundInfo = notifications.facesForeground(
+        id, applicationContext.getString(app.ptgallery.R.string.notification_preparing), null,
+    )
+
     override suspend fun doWork(): Result {
-        val result = indexer.indexPending(inputData.getBoolean(WorkManagerBackupScheduler.KEY_USER_INITIATED, false))
-        // Blocked by battery or heat, or the engine failed: WorkManager retries later with back-off.
-        val unfinished = result.stoppedBy != null || result.engineFailed
-        return if (unfinished && runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.success()
+        val mayRunLong = settings.current().facesWhileClosed
+        var refused = false
+        var lastNotified = 0L
+
+        // Judged as it goes: photos can keep arriving during a run that began small.
+        suspend fun report(done: Int) {
+            if (!mayRunLong || refused) return
+            val now = clock.now()
+            if (now - lastNotified < TASK_NOTIFY_INTERVAL_MS) return
+            val total = done + indexer.pendingCount()
+            if (total <= LONG_RUN_PHOTOS) return
+            lastNotified = now
+            val text = applicationContext.getString(app.ptgallery.R.string.notification_faces_progress, done, total)
+            // A refusal must not stop the analysis being reported on.
+            refused = !tryForeground(notifications.facesForeground(id, text, done * 100 / total))
+        }
+
+        report(0)
+        val userInitiated = inputData.getBoolean(WorkManagerBackupScheduler.KEY_USER_INITIATED, false)
+        val result = indexer.indexPending(userInitiated) { done -> report(done) }
+        return when {
+            // Opening the app starts it again.
+            result.stoppedBy == WaitReason.APP_CLOSED -> Result.success()
+            // Battery, heat or the charger: it waits, longer each time, and carries on.
+            result.stoppedBy != null -> Result.retry()
+            result.engineFailed && runAttemptCount < MAX_ATTEMPTS -> Result.retry()
+            else -> Result.success()
+        }
+    }
+
+    private companion object {
+        const val LONG_RUN_PHOTOS = 40
     }
 }
 

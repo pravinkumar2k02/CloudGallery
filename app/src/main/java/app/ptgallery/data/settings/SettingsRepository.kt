@@ -72,6 +72,8 @@ data class AppSettings(
     val faceGroupingEnabled: Boolean = false,
     val faceIndexChargingOnly: Boolean = false,
     val faceIndexIdleOnly: Boolean = false,
+    /** Off: faces are grouped only while the app is on screen. */
+    val faceGroupingWhileClosed: Boolean = true,
     /** Which repair of the stored face index has run; see FaceIndexer.repair. */
     val faceIndexRevision: Int = 0,
     val includePeopleInCatalog: Boolean = true,
@@ -111,6 +113,19 @@ data class AppSettings(
             mobileItemLimitBytes = mobileItemLimitMb.takeIf { it > 0 }?.let { it * MB },
             mobileDailyLimitBytes = mobileDailyLimitMb.takeIf { it > 0 }?.let { it * MB },
         )
+
+    /** Face grouping is on and carries on with the app closed. */
+    val facesWhileClosed: Boolean get() = faceGroupingEnabled && faceGroupingWhileClosed
+
+    /** A phone is idle only when the app isn't in use, so waiting for that needs closed-app grouping. */
+    val faceIndexNeedsIdle: Boolean get() = faceIndexIdleOnly && faceGroupingWhileClosed
+
+    /** Something has to hear about new photos while the app is closed. */
+    val watchesWhileClosed: Boolean get() = backupWhileClosed || facesWhileClosed
+
+    /** Whether to look every few hours too, for backups or unfinished face grouping. */
+    val checksPeriodically: Boolean
+        get() = (backupWhileClosed && cloudBackupEnabled && periodicBackup) || facesWhileClosed
 
     val conditions: ConditionSettings
         get() = ConditionSettings(chargingOnly, minimumBatteryPercent, pauseInBatterySaver, pauseWhenHot)
