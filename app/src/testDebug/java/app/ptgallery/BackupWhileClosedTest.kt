@@ -16,6 +16,7 @@ import app.ptgallery.common.model.WaitReason
 import app.ptgallery.common.telegram.GatewayNetwork
 import app.ptgallery.core.AppVisibility
 import app.ptgallery.data.settings.AppSettings
+import app.ptgallery.data.settings.CheckInterval
 import app.ptgallery.faces.DetectedFace
 import app.ptgallery.faces.FaceDetectorEngine
 import app.ptgallery.faces.FaceEmbedder
@@ -146,15 +147,61 @@ class BackupWhileClosedTest {
             // The job that woke the process may have been dropped, so the start itself scans.
             awaitCall("scan")
             awaitCall("watch")
-            awaitCall("periodic=true")
+            awaitCall("periodic=360")
 
             app.scheduler.calls.clear()
             app.settings.update { it.copy(backupWhileClosed = false) }
             awaitCall("stopWatching")
-            awaitCall("periodic=false")
+            awaitCall("periodic=off")
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun `a chosen interval replaces the wait for each new photo`() = runBlocking {
+        app.settings.update { it.copy(checkInterval = CheckInterval.EVERY_HOUR) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            coordinator(scope).start()
+            awaitCall("periodic=60")
+            awaitCall("stopWatching")
+            assertFalse("watch" in app.scheduler.calls)
+
+            app.scheduler.calls.clear()
+            app.settings.update { it.copy(checkInterval = CheckInterval.EVERY_6_HOURS) }
+            awaitCall("periodic=360")
+
+            app.scheduler.calls.clear()
+            app.settings.update { it.copy(checkInterval = CheckInterval.IMMEDIATE) }
+            awaitCall("watch")
+            awaitCall("periodic=360")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun `every choice of interval is allowed by Android, and a timer needs something to look for`() {
+        CheckInterval.entries.forEach { choice -> assertTrue(choice.minutes == null || choice.minutes >= 15) }
+
+        val idle = AppSettings(cloudBackupEnabled = true, backupWhileClosed = true)
+        assertTrue(idle.wakesOnChange)
+        assertEquals(AppSettings.SAFETY_NET_MINUTES, idle.timedCheckMinutes)
+
+        val hourly = idle.copy(checkInterval = CheckInterval.EVERY_HOUR)
+        assertFalse(hourly.wakesOnChange)
+        assertEquals(60L, hourly.timedCheckMinutes)
+
+        // Nothing to back up or group while closed: no timer, whatever was chosen.
+        assertNull(hourly.copy(backupWhileClosed = false).timedCheckMinutes)
+        assertNull(hourly.copy(cloudBackupEnabled = false).timedCheckMinutes)
+        assertFalse(hourly.copy(backupWhileClosed = false).wakesOnChange)
+        // Grouping faces with the app closed still looks on the chosen timer.
+        assertEquals(
+            15L,
+            AppSettings(
+                faceGroupingEnabled = true, backupWhileClosed = false, checkInterval = CheckInterval.EVERY_15_MINUTES,
+            ).timedCheckMinutes,
+        )
     }
 
     @Test fun `face grouping watches for new photos even when backup waits for the app`() = runBlocking {
@@ -164,12 +211,12 @@ class BackupWhileClosedTest {
             coordinator(scope).start()
             awaitCall("scan")
             awaitCall("watch")
-            awaitCall("periodic=true")
+            awaitCall("periodic=360")
 
             app.scheduler.calls.clear()
             app.settings.update { it.copy(faceGroupingWhileClosed = false) }
             awaitCall("stopWatching")
-            awaitCall("periodic=false")
+            awaitCall("periodic=off")
         } finally {
             scope.cancel()
         }

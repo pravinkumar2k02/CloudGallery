@@ -24,6 +24,22 @@ enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class DuplicatePolicy { SKIP, KEEP_BOTH, REPLACE }
 
+/**
+ * How the closed app finds new photos and videos. [IMMEDIATE] has Android wake it a few seconds
+ * after each change, which is quick but costs the most battery. The others look on a timer instead,
+ * and Android won't run a repeating job more often than every 15 minutes.
+ */
+enum class CheckInterval(val minutes: Long?) {
+    IMMEDIATE(null),
+    EVERY_15_MINUTES(15),
+    EVERY_30_MINUTES(30),
+    EVERY_HOUR(60),
+    EVERY_3_HOURS(3 * 60),
+    EVERY_6_HOURS(6 * 60),
+    EVERY_12_HOURS(12 * 60),
+    DAILY(24 * 60),
+}
+
 /** Preferences only. Secrets are never stored here; see SecretStore. */
 @Serializable
 data class AppSettings(
@@ -34,7 +50,8 @@ data class AppSettings(
     /** Set once encryption is configured and, for recoverable mode, the recovery key is confirmed. */
     val cloudBackupEnabled: Boolean = false,
     val autoBackupNewMedia: Boolean = true,
-    val periodicBackup: Boolean = true,
+    /** How often the closed app looks for new files; see [CheckInterval]. */
+    val checkInterval: CheckInterval = CheckInterval.IMMEDIATE,
     /** Off: backup runs only while the app is on screen. */
     val backupWhileClosed: Boolean = true,
     /** Albums included in automatic backup; empty means every album. */
@@ -123,9 +140,19 @@ data class AppSettings(
     /** Something has to hear about new photos while the app is closed. */
     val watchesWhileClosed: Boolean get() = backupWhileClosed || facesWhileClosed
 
-    /** Whether to look every few hours too, for backups or unfinished face grouping. */
-    val checksPeriodically: Boolean
-        get() = (backupWhileClosed && cloudBackupEnabled && periodicBackup) || facesWhileClosed
+    /** Android is asked to wake the app at each change, rather than on a timer. */
+    val wakesOnChange: Boolean get() = watchesWhileClosed && checkInterval == CheckInterval.IMMEDIATE
+
+    /**
+     * Minutes between timed looks while closed, or null for none. Waking on every change still
+     * keeps a slow look as a safety net, for a change that Android didn't report.
+     */
+    val timedCheckMinutes: Long?
+        get() = if ((backupWhileClosed && cloudBackupEnabled) || facesWhileClosed) {
+            checkInterval.minutes ?: SAFETY_NET_MINUTES
+        } else {
+            null
+        }
 
     val conditions: ConditionSettings
         get() = ConditionSettings(chargingOnly, minimumBatteryPercent, pauseInBatterySaver, pauseWhenHot)
@@ -134,6 +161,7 @@ data class AppSettings(
 
     companion object {
         const val MB = 1024L * 1024
+        const val SAFETY_NET_MINUTES = 6 * 60L
     }
 }
 

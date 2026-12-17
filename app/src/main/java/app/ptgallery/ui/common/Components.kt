@@ -233,12 +233,20 @@ fun SwitchRow(
 }
 
 @Composable
-fun RadioRow(title: String, selected: Boolean, onSelect: () -> Unit, modifier: Modifier = Modifier, description: String? = null) {
+fun RadioRow(
+    title: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null,
+    enabled: Boolean = true,
+) {
     Row(
-        modifier.fillMaxWidth().heightIn(min = 56.dp).selectable(selected, role = Role.RadioButton, onClick = onSelect),
+        modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected, onClick = null)
+        RadioButton(selected, onClick = null, enabled = enabled)
         Column(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (description != null) {

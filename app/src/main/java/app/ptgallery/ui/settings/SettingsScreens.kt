@@ -42,6 +42,7 @@ import app.ptgallery.common.telegram.TelegramAuthState
 import app.ptgallery.data.security.KeyBacking
 import app.ptgallery.data.security.ProtectionMode
 import app.ptgallery.data.settings.AppSettings
+import app.ptgallery.data.settings.CheckInterval
 import app.ptgallery.data.settings.ThemeMode
 import app.ptgallery.lock.AuthAvailability
 import app.ptgallery.ui.LocalSystemScreens
@@ -131,6 +132,24 @@ private val ITEM_LIMITS_MB = listOf(0, 25, 100, 500, 1000)
 private val DAILY_LIMITS_MB = listOf(0, 100, 500, 1000, 5000)
 
 private fun limitLabel(mb: Int) = if (mb == 0) "No limit" else Formats.bytes(mb * AppSettings.MB)
+
+private fun checkIntervalLabel(choice: CheckInterval) = when (choice) {
+    CheckInterval.IMMEDIATE -> "Right away"
+    CheckInterval.EVERY_15_MINUTES -> "Every 15 minutes"
+    CheckInterval.EVERY_30_MINUTES -> "Every 30 minutes"
+    CheckInterval.EVERY_HOUR -> "Every hour"
+    CheckInterval.EVERY_3_HOURS -> "Every 3 hours"
+    CheckInterval.EVERY_6_HOURS -> "Every 6 hours"
+    CheckInterval.EVERY_12_HOURS -> "Every 12 hours"
+    CheckInterval.DAILY -> "Once a day"
+}
+
+private fun checkIntervalNote(choice: CheckInterval) = when (choice) {
+    CheckInterval.IMMEDIATE ->
+        "Wakes the phone a few seconds after a photo or video is added. Quickest, but uses the most battery"
+    CheckInterval.EVERY_15_MINUTES -> "The shortest wait Android allows"
+    else -> null
+}
 
 @Composable
 fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, onBack: () -> Unit) {
@@ -237,10 +256,31 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
             description = "New ones, and ones removed from the backup that are still on this phone. " +
                 "To limit this to certain folders, open an album",
         )
-        SwitchRow(
-            "Periodic check (about every 6 hours)", current.periodicBackup,
-            { on -> viewModel.update { it.copy(periodicBackup = on) } },
-            enabled = current.backupWhileClosed,
+
+        SectionTitle("Check for new files")
+        val timerApplies = current.watchesWhileClosed
+        Text(
+            if (timerApplies) {
+                "How often the closed app looks for new photos and videos to back up. Choosing a longer " +
+                    "wait saves battery; new files then wait until the next check, or until you open the app."
+            } else {
+                "Applies to a closed app, and nothing runs then while \"Back up while the app is closed\" is off."
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        CheckInterval.entries.forEach { choice ->
+            RadioRow(
+                checkIntervalLabel(choice), current.checkInterval == choice,
+                { viewModel.update { it.copy(checkInterval = choice) } },
+                Modifier.testTag("check-${choice.name.lowercase()}"),
+                description = checkIntervalNote(choice),
+                enabled = timerApplies,
+            )
+        }
+        Text(
+            "Android decides the exact time, so a check can run a little late, especially when the phone is " +
+                "idle or in battery saver.",
+            style = MaterialTheme.typography.bodySmall,
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             OutlinedButton(

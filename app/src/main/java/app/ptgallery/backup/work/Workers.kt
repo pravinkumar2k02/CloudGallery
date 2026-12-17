@@ -110,7 +110,7 @@ class MediaScanWorker @AssistedInject constructor(
         }
         // A content trigger fires once, so it is re-armed after each run.
         if (inputData.getBoolean(WorkManagerBackupScheduler.KEY_CONTENT_TRIGGER, false) &&
-            settings.current().watchesWhileClosed
+            settings.current().wakesOnChange
         ) {
             scheduler.watchForNewMedia(rearm = true)
             // Nothing watches until this run has ended.

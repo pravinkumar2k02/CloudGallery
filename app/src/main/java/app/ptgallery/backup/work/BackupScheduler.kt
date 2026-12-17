@@ -32,7 +32,9 @@ interface BackupScheduler {
     /** Looks once more shortly, for anything that arrived while a woken run was still busy. */
     fun scanAgain()
     suspend fun initialBackup()
-    fun setPeriodic(enabled: Boolean)
+
+    /** Looks for new files every [everyMinutes] (at least 15), or not at all if null. */
+    fun setPeriodic(everyMinutes: Long?)
 
     /**
      * Wakes the app when photos or videos change, even if it isn't running.
@@ -213,11 +215,14 @@ class WorkManagerBackupScheduler(
         workManager.enqueueUniqueWork(INITIAL, ExistingWorkPolicy.KEEP, request<InitialBackupWorker>())
     }
 
-    override fun setPeriodic(enabled: Boolean) {
-        if (enabled) {
+    override fun setPeriodic(everyMinutes: Long?) {
+        if (everyMinutes != null) {
+            // UPDATE keeps the schedule when nothing changed, and applies a new interval to the queued run.
             workManager.enqueueUniquePeriodicWork(
-                PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<PeriodicBackupWorker>(6, TimeUnit.HOURS).build(),
+                PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
+                PeriodicWorkRequestBuilder<PeriodicBackupWorker>(
+                    everyMinutes.coerceAtLeast(MIN_PERIODIC_MINUTES), TimeUnit.MINUTES,
+                ).build(),
             )
         } else {
             workManager.cancelUniqueWork(PERIODIC)
@@ -351,6 +356,8 @@ class WorkManagerBackupScheduler(
 
         const val INITIAL = "ptg-initial"
         const val PERIODIC = "ptg-periodic"
+        /** The shortest wait Android allows between runs of a repeating job. */
+        private const val MIN_PERIODIC_MINUTES = 15L
         const val CLEANUP = "ptg-cleanup"
         /** Renamed whenever its delays change, so that an update replaces the wait already queued. */
         const val CONTENT_TRIGGER = "ptg-media-watch-5s"

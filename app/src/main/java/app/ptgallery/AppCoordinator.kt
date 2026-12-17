@@ -26,6 +26,7 @@ import app.ptgallery.data.network.NetworkLeases
 import app.ptgallery.data.network.NetworkStatusProvider
 import app.ptgallery.data.network.toGatewayNetwork
 import app.ptgallery.data.settings.AppSettings
+import app.ptgallery.data.settings.CheckInterval
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.faces.FaceIndexer
 import app.ptgallery.preview.PreviewLoader
@@ -86,12 +87,13 @@ class AppCoordinator(
             faces.get().repair()
             faces.get().removeNonStillFaces()
         }
-        // What runs while the app is closed: the periodic check and the wait for new photos.
+        // What runs while the app is closed: the timed check, and the wait for new photos unless
+        // the user chose to look only on a timer.
         scope.launch(failures) {
-            settings.settings.map { it.watchesWhileClosed to it.checksPeriodically }
+            settings.settings.map { it.wakesOnChange to it.timedCheckMinutes }
                 .distinctUntilChanged()
-                .collect { (watch, periodic) ->
-                    scheduler.setPeriodic(periodic)
+                .collect { (watch, minutes) ->
+                    scheduler.setPeriodic(minutes)
                     if (watch) scheduler.watchForNewMedia() else scheduler.stopWatchingMedia()
                 }
         }
@@ -144,7 +146,13 @@ class AppCoordinator(
         scope.launch(failures) {
             gateway.get().remoteDeletions.collect { (chat, message) -> maintenance.get().onRemoteDeleted(chat, message) }
         }
-        scope.launch(failures) { mediaChanged.debounce(2_000).collect { refreshLibrary() } }
+        // The app's own listener lives as long as its process does, which can be long after the
+        // screen closes. Left running, it would look at every change and defeat a chosen interval.
+        scope.launch(failures) {
+            mediaChanged.debounce(2_000).collect {
+                if (foreground.value || settings.current().checkInterval == CheckInterval.IMMEDIATE) refreshLibrary()
+            }
+        }
     }
 
     fun onForeground() {

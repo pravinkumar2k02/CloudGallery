@@ -17,18 +17,29 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 
 * **Automatic backup** (on by default) uploads every photo and video that has no backup: new
   ones, and ones removed from the backup that are still on the phone. It runs when you open
-  the app, when a photo or video is added, and about every 6 hours. It leaves out excluded and
+  the app, and with the app closed as set under *Check for new files* below. It leaves out excluded and
   paused files, files you removed from the upload queue, folders you haven't chosen and files
   over the size limit. With *Manual backup only*, nothing uploads until you tap *Back up now*.
 * **Back up while the app is closed** (Settings → Network, battery and storage; on by
   default). On: new photos and videos are backed up with the app closed or the screen off, and
-  after the phone restarts. A new file is looked for about 5 seconds after it appears (up to
-  1.5.0, a minute). The app asks Android to exempt it from battery optimisation;
+  after the phone restarts. With *Check for new files* on *Right away* (the default), a new
+  file is looked for about 5 seconds after it appears (up to 1.5.0, a minute). The app asks
+  Android to exempt it from battery optimisation;
   without that, Android may delay the work. Off: backup runs only while the app is on screen,
   and stops part way if you leave it. Nothing can run while the phone is switched off, after
   *Force stop*, or where the phone maker's battery manager blocks it (allow Autostart or
   unrestricted battery use there). Up to 1.3.1, a photo taken after you swiped the app away
   often waited until you opened the app.
+* **Check for new files** (Settings → Network, battery and storage → Automatic backup; since
+  1.8.0). It sets how often the closed app looks for new photos and videos, for backup and for
+  face grouping. *Right away* has Android wake the app a few seconds after each change: the
+  quickest, and the hungriest for battery, especially on a phone where photos or videos are
+  added all day. The other choices (every 15 or 30 minutes, every hour, 3, 6 or 12 hours, or
+  once a day) turn that wake-up off and look on a timer instead, so a new file waits until the
+  next check or until you open the app, which always looks at once. Android never runs a
+  repeating job more often than every 15 minutes and may run it late in Doze or battery saver.
+  With *Right away*, the app also looks every 6 hours in case Android missed a change; this
+  replaces the old *Periodic check* switch.
 * **Group faces while the app is closed** (People → face grouping options; on by default). On:
   new photos are grouped with the app closed or the screen off, a long run shows a
   notification, and an interrupted one carries on. Off: faces are grouped only while the app is
@@ -357,6 +368,15 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+For **1.8.0** (*Check for new files*), the 209 app JVM tests pass, including new ones for the
+choices, the timer each one sets, and the scheduler calls when the choice changes; `core-common`
+and `core-crypto` were not changed or re-run. The debug build with the fake Telegram, offline on
+an Android 16 emulator: the new settings section shows, the choice is kept, and Android's job
+list holds the new-photo wake-up (5 s delay, 30 s at most) with *Right away* and no longer holds
+it with *Every hour*. The repeating timed job itself wasn't seen there, because the fake wasn't
+set up for cloud backup, and a timer is only scheduled when there is something to back up. How
+much battery each choice saves, and the timed runs on a physical phone, are untested.
 
 For **1.7.0** (merging and deleting whole face groups), all 325 JVM tests pass (app 207,
 `core-common` 73, `core-crypto` 45). The signed release APK, offline on an Android 16 emulator

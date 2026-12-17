@@ -74,7 +74,7 @@ class FakeScheduler(private val harness: () -> Harness) : BackupScheduler {
 
     override suspend fun initialBackup() = record("initialBackup")
 
-    override fun setPeriodic(enabled: Boolean) = record("periodic=$enabled")
+    override fun setPeriodic(everyMinutes: Long?) = record("periodic=${everyMinutes ?: "off"}")
 
     override fun watchForNewMedia(rearm: Boolean) = record(if (rearm) "rewatch" else "watch")
 
