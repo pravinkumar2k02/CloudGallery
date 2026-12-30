@@ -7,10 +7,12 @@
 //! itself: it never edits anything and never deletes a message it did not send.
 
 mod blocks;
+mod patience;
 mod session;
 mod upload;
 
 pub use blocks::{BlockFetcher, BlockReader, MAX_BLOCK, MIN_BLOCK};
+pub use patience::Throttle;
 pub use session::{FileSession, PlainProtector, Protector};
 pub use upload::SentPart;
 
@@ -29,6 +31,7 @@ use std::{
     collections::VecDeque,
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{
     runtime::Handle,
@@ -38,7 +41,7 @@ use tokio::{
 /// Messages asked for in one request; Telegram allows at most 100.
 const LOOKUP_BATCH: usize = 100;
 /// Lookup requests in flight at once. Few enough not to upset Telegram's flood limits.
-const LOOKUP_IN_PARALLEL: usize = 4;
+const LOOKUP_IN_PARALLEL: usize = 2;
 
 /// Everything that can go wrong while talking to Telegram, in words fit for the user.
 #[derive(Debug, thiserror::Error)]
@@ -78,10 +81,11 @@ impl From<grammers_client::InvocationError> for TgError {
             }
             E::Rpc(rpc) if rpc.name == "PHONE_NUMBER_INVALID" => Self::Rpc("that phone number is not valid".into()),
             E::Rpc(rpc) if rpc.name == "PHONE_CODE_EXPIRED" => Self::InvalidCode,
-            E::Rpc(rpc) if rpc.name == "FLOOD_WAIT" || rpc.name == "FLOOD" => Self::Rpc(format!(
-                "Telegram asks to wait {} seconds before trying again",
-                rpc.value.unwrap_or(0)
-            )),
+            E::Rpc(rpc) if rpc.code == 420 => {
+                let seconds = rpc.value.unwrap_or(0);
+                let wait = if seconds >= 120 { format!("about {} minutes", seconds.div_ceil(60)) } else { format!("{seconds} seconds") };
+                Self::Rpc(format!("Telegram asks to wait {wait} before trying again; it has asked too many times in a row, so try again later"))
+            }
             E::Rpc(rpc) => Self::Rpc(rpc.name),
             E::Io(io) => Self::Network(io.to_string()),
             other => Self::Other(other.to_string()),
@@ -152,6 +156,7 @@ pub struct TelegramClient {
     session: Arc<FileSession>,
     runner: JoinHandle<()>,
     quit: grammers_client::sender::SenderPoolFatHandle,
+    throttle: Arc<Throttle>,
     api_hash: String,
     login: Mutex<Option<LoginToken>>,
     password: Mutex<Option<PasswordToken>>,
@@ -170,7 +175,13 @@ impl TelegramClient {
     /// Connects (lazily) using the session stored at `session_path`.
     pub fn connect(credentials: &ApiCredentials, session_path: &Path, protector: Arc<dyn Protector>) -> Self {
         let session = Arc::new(FileSession::load(session_path, protector));
-        let pool = SenderPool::new(Arc::clone(&session), credentials.api_id);
+        // Telegram sometimes says "wait N seconds" (more often on a big backup): wait it out and carry on.
+        let throttle = Arc::new(Throttle::default());
+        let params = grammers_client::sender::ConnectionParams {
+            retry_policy: Box::new(patience::Patient::new(Arc::clone(&throttle))),
+            ..Default::default()
+        };
+        let pool = SenderPool::with_configuration(Arc::clone(&session), credentials.api_id, params);
         let SenderPool { runner, handle, mut updates } = pool;
         let quit = handle.clone();
         let client = Client::new(handle);
@@ -185,6 +196,7 @@ impl TelegramClient {
             session,
             runner,
             quit,
+            throttle,
             api_hash: credentials.api_hash.clone(),
             login: Mutex::new(None),
             password: Mutex::new(None),
@@ -396,7 +408,12 @@ impl TelegramClient {
         let mut done = 0usize;
         progress(0, total);
         loop {
+            // Nothing new is started while Telegram is asking for a pause.
+            if let Some(pause) = self.throttle.remaining() {
+                tokio::time::sleep(pause.min(Duration::from_secs(5))).await;
+            }
             while running.len() < LOOKUP_IN_PARALLEL
+                && self.throttle.remaining().is_none()
                 && let Some(batch) = waiting.pop_front()
             {
                 let client = self.client.clone();
@@ -404,6 +421,12 @@ impl TelegramClient {
                     let messages = client.get_messages_by_id(peer, &batch).await?;
                     Ok::<_, grammers_client::InvocationError>((batch.len(), messages))
                 });
+            }
+            if running.is_empty() {
+                if waiting.is_empty() {
+                    break;
+                }
+                continue; // paused: try to start the next batch again
             }
             let Some(finished) = running.join_next().await else { break };
             let (count, messages) = finished.map_err(|e| TgError::Other(format!("lookup task failed: {e}")))??;
@@ -438,6 +461,14 @@ impl TelegramClient {
             document: Mutex::new(file.document.clone()),
         });
         BlockReader::new(fetcher, file.size, block_size, handle)
+    }
+
+    /// How much longer Telegram has asked us to wait before the next request, if it did.
+    ///
+    /// Requests that hit such a limit are paused and repeated by themselves; this is only for
+    /// telling the person why things have stopped for a moment.
+    pub fn throttled_for(&self) -> Option<Duration> {
+        self.throttle.remaining()
     }
 
     /// Stops the background connection.

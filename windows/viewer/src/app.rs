@@ -1027,6 +1027,15 @@ impl App {
         }
     }
 
+    /// How much longer Telegram has asked us to wait, as words for the window (`None` when it hasn't).
+    ///
+    /// Requests that hit the limit pause and repeat by themselves; this only says why things stopped.
+    pub fn telegram_wait_note(&self, ctx: &egui::Context) -> Option<String> {
+        let remaining = self.telegram.as_ref()?.throttled_for()?;
+        ctx.request_repaint_after(Duration::from_millis(500));
+        Some(format!("Telegram asked this program to slow down; continuing in {}.", wait_words(remaining)))
+    }
+
     // ---------------------------------------------------------------- uploading from this PC
 
     /// Why files cannot be uploaded right now (in plain words), or `None` when they can.
@@ -1249,5 +1258,24 @@ impl App {
             self.gallery.refresh(&library, oldest);
             self.open_viewer(ctx, index);
         }
+    }
+}
+
+/// A wait as short words: seconds up to two minutes, whole minutes after that.
+fn wait_words(remaining: Duration) -> String {
+    let seconds = remaining.as_secs() + 1;
+    if seconds >= 120 { format!("{} minutes", seconds.div_ceil(60)) } else { format!("{seconds} s") }
+}
+
+#[cfg(test)]
+mod wait_words_tests {
+    use super::*;
+
+    #[test]
+    fn short_waits_are_in_seconds_and_long_ones_in_minutes() {
+        assert_eq!(wait_words(Duration::from_secs(30)), "31 s");
+        assert_eq!(wait_words(Duration::from_millis(400)), "1 s");
+        assert_eq!(wait_words(Duration::from_secs(119)), "2 minutes");
+        assert_eq!(wait_words(Duration::from_secs(600)), "11 minutes");
     }
 }

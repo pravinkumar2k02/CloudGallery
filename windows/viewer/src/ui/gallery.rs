@@ -380,6 +380,9 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: 
                 text.push_str(&format!("  ·  {title}"));
             }
             ui.label(RichText::new(text).small().color(style::DIM));
+            if let Some(wait) = app.telegram_wait_note(ui.ctx()) {
+                ui.label(RichText::new(wait).small().color(egui::Color32::from_rgb(0xff, 0xc1, 0x4d)));
+            }
             if library.unlisted > 0 {
                 ui.label(
                     RichText::new(format!("{} newer upload(s) not yet in the catalog are included", library.unlisted))

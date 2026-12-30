@@ -62,12 +62,17 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         Screen::Chats(picker) => chats(ui, picker, &mut action),
         Screen::Busy(busy) => {
             let (title, detail) = (busy.title.clone(), busy.detail.clone());
+            let wait = app.telegram_wait_note(ui.ctx());
             column(ui, 460.0, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     heading(ui, &title);
                 });
                 dim(ui, &detail);
+                if let Some(wait) = &wait {
+                    ui.add_space(4.0);
+                    ui.colored_label(egui::Color32::from_rgb(0xff, 0xc1, 0x4d), wait);
+                }
                 ui.add_space(8.0);
                 if ui.button("Cancel").clicked() {
                     action = Some(Action::BackToWelcome);
