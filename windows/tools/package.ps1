@@ -97,16 +97,19 @@ Delete the exe and that folder to remove it completely.
    of .ptg files.
 2. Enter the same passphrase or recovery key you set up in the Android app.
 3. Browse. Click a picture or video to open it. Esc goes back. "Save copy..." writes the
-   decrypted original; the tick button selects many pictures to save together.
-4. The up-arrow button (or dropping files on the window) adds pictures and videos from this PC
-   to the backup: they are encrypted here and sent to the same place. The phone lists them
-   by themselves (newer app versions), or after Restore > Recovery scan.
+   decrypted original; the Select button picks many pictures to save together. Thumbnail
+   size: the - / + buttons, the slider, or Ctrl and the mouse wheel over the pictures.
+4. The Upload button (a menu: pictures and videos, or a whole folder; also Ctrl+U, or dropping
+   files on the window) adds pictures and videos from this PC to the backup: they are
+   encrypted here and sent to the same place. The phone lists them by itself (app version
+   1.10.0 or newer), or after Restore > Recovery scan.
 
 It never changes or deletes anything that is already in your backup.
 
-Not audited. The Telegram sign-in, download and upload could not be tested against a real
-account while this was written, so treat the first Telegram run as a trial (for uploading,
-start with one small photo); opening a folder of .ptg files does not need Telegram.
+Not audited. Signing in to Telegram and browsing have been used on a real account;
+uploading to Telegram has not been tried on one yet, so start with one small photo.
+If Telegram asks the program to wait, it waits and carries on by itself. Opening a folder of
+.ptg files does not need Telegram.
 Full notes: https://github.com/pravinkumar2k02/CloudGallery (windows\README.md).
 
 Open-source licences: THIRD_PARTY_LICENSES.txt

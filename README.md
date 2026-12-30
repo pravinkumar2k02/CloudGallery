@@ -404,22 +404,22 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-**After 1.9.0 (on `main`, not yet released):** the Windows viewer gained multi-select saving,
+**1.10.0 (built and signed, not yet published):** the Windows viewer gained multi-select saving,
 uploading pictures and videos from the PC, a month bubble on its fast-scroll handle, waiting out
 Telegram's "wait N seconds" limit instead of stopping with an error, and a more interactive
 toolbar (Upload menu, Select count, Settings, thumbnail size with Ctrl + mouse wheel); the phone
 app gained *Find files added from the PC*. The Rust workspace's 105 tests pass (`ptg-core` 33,
 `ptg-telegram` 15, viewer 57; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 243 JVM tests
-pass (11 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
+(374 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (11 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
 the Windows program's own writer produced (the checked-in fixtures) are listed and match their
 recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
 for a flood wait or a lost connection and carries on, and another backup's files are left alone);
-`assembleDebug` builds, which checks the dependency wiring, and Android lint has no errors (two
-warnings in files this change did not touch). Earlier in this round `core-crypto`'s 49 tests
-passed (2 skipped as before) with `RustWrittenFixtureTest`, in which the phone's own reader opens
-and fully decrypts the `.ptg` parts the Rust writer produced, including multi-part and empty
-files; `core-common` was not changed and was not re-run.
+`assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
+`apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
+`6672edf4`; versionCode 13), and release lint has no errors (two warnings in files this change did
+not touch). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
+decrypt the `.ptg` parts the Rust writer produced, including multi-part and empty files.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
 check them byte for byte); uploading pictures and a video to a *folder* showed them in the
 gallery, skipped a duplicate, and Cancel, and closing the window mid-upload, both left the folder
