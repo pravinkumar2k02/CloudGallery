@@ -1,0 +1,24 @@
+[package]
+name = "ptg-core"
+description = "Reader for the Cloud Gallery .ptg encrypted container format, byte-compatible with the Android app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+unicode-normalization = "0.1"
+zeroize = "1"
+thiserror = "2"
+getrandom = "0.3"
+
+[dev-dependencies]

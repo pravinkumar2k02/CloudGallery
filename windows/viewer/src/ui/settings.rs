@@ -1,0 +1,91 @@
+//! The settings window.
+
+use super::style;
+use crate::{app::App, config::SourceChoice};
+use eframe::egui::{self, RichText};
+
+pub fn draw(app: &mut App, ctx: &egui::Context) {
+    if !app.show_settings {
+        return;
+    }
+    let mut open = true;
+    let mut sign_out = false;
+    let mut change_source = false;
+    let mut clear_cache = false;
+    let mut forget_key = false;
+    egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(430.0).show(ctx, |ui| {
+        ui.label(RichText::new("Source").strong());
+        match &app.settings.source {
+            SourceChoice::Folder(path) => {
+                ui.label(format!("Folder: {}", path.display()));
+            }
+            SourceChoice::Telegram => {
+                ui.label(format!("Telegram: {}", app.settings.chat_title.as_deref().unwrap_or("not chosen")));
+            }
+            SourceChoice::None => {
+                ui.label("Not chosen");
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Choose another source…").clicked() {
+                change_source = true;
+            }
+            if matches!(app.settings.source, SourceChoice::Telegram) && ui.button("Sign out of Telegram").clicked() {
+                sign_out = true;
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new("Privacy").strong());
+        let mut remember = app.settings.remember_unlock;
+        if ui.checkbox(&mut remember, "Keep this PC unlocked").changed() && !remember {
+            forget_key = true;
+        }
+        ui.label(
+            RichText::new("When off, the passphrase or recovery key is asked for each time. When on, the key is stored here, protected by your Windows account.")
+                .small()
+                .color(style::DIM),
+        );
+        if ui.button("Delete cached thumbnails").clicked() {
+            clear_cache = true;
+        }
+        ui.separator();
+        ui.label(RichText::new("About").strong());
+        ui.label(format!("Cloud Gallery for Windows {}", env!("CARGO_PKG_VERSION")));
+        ui.label(RichText::new(format!("Data folder: {}", app.data.path().display())).small().color(style::DIM));
+        ui.horizontal(|ui| {
+            if ui.button("Open data folder").clicked() {
+                let _ = std::process::Command::new("explorer").arg(app.data.path()).spawn();
+            }
+            if ui.button("Check for a newer version").clicked() {
+                ctx.open_url(egui::OpenUrl::new_tab("https://github.com/pravinkumar2k02/CloudGallery/releases/latest"));
+            }
+        });
+        ui.label(RichText::new("Dates and times are shown in this PC's time zone.").small().color(style::DIM));
+    });
+    if !open {
+        app.show_settings = false;
+    }
+    if forget_key {
+        app.data.forget_vault_key();
+        app.settings.remember_unlock = false;
+        app.save_settings();
+    }
+    if clear_cache {
+        match app.data.clear_cache() {
+            Ok(()) => {
+                app.thumbs.clear();
+                app.thumbs_in_flight = 0;
+                app.toast("Cached thumbnails deleted", false);
+            }
+            Err(error) => app.toast(format!("Could not delete the cache: {error}"), true),
+        }
+    }
+    if change_source {
+        app.show_settings = false;
+        app.back_to_welcome();
+    }
+    if sign_out {
+        app.show_settings = false;
+        app.sign_out_telegram();
+    }
+}

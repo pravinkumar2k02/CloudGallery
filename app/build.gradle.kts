@@ -29,8 +29,8 @@ android {
         applicationId = "app.ptgallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.8.0"
+        versionCode = 12
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -41,6 +41,9 @@ android {
         val apiId = setting("telegram_api_id").toIntOrNull() ?: 0
         buildConfigField("int", "TELEGRAM_API_ID", apiId.toString())
         buildConfigField("String", "TELEGRAM_API_HASH", quoted(setting("telegram_api_hash")))
+
+        // Where the in-app updater looks for newer releases.
+        buildConfigField("String", "UPDATE_REPOSITORY", quoted("pravinkumar2k02/CloudGallery"))
     }
 
     val storeFilePath = setting("ptg.release.storeFile")

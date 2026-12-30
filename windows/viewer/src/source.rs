@@ -1,0 +1,184 @@
+//! Where the `.ptg` files are: a folder on disk, or the user's Telegram chat.
+
+use crate::error::{AppError, Res};
+use ptg_core::{
+    catalog::CatalogPart,
+    container::required_prefix_length,
+    naming::{self, Parsed},
+    object::{FileSource, ReadAt},
+};
+use ptg_telegram::{RemoteFile, ScanProgress, TelegramClient};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::UNIX_EPOCH,
+};
+use tokio::runtime::Handle;
+
+/// One backup file, wherever it lives.
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    /// File name (carries object id, part index or catalog sequence).
+    pub name: String,
+    /// What the name says it is.
+    pub parsed: Parsed,
+    /// Size in bytes.
+    pub size: u64,
+    /// Upload or modification time, seconds since the epoch.
+    pub date: i64,
+    origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+enum Origin {
+    Path(PathBuf),
+    Remote(Box<RemoteFile>),
+}
+
+impl FileEntry {
+    fn from_remote(file: RemoteFile) -> Self {
+        Self {
+            name: file.name.clone(),
+            parsed: file.parsed.clone(),
+            size: file.size,
+            date: file.date,
+            origin: Origin::Remote(Box::new(file)),
+        }
+    }
+}
+
+/// What a reader will be used for, which decides how much to fetch per request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// Only the first few tens of kilobytes (header, metadata, thumbnail).
+    Header,
+    /// Large sequential or random reads (pictures, video).
+    Stream,
+}
+
+/// The place backups are read from.
+#[derive(Clone)]
+pub enum Source {
+    /// A folder (searched recursively a few levels deep).
+    Folder(PathBuf),
+    /// A chat in the user's Telegram account.
+    Telegram {
+        /// The connection.
+        client: Arc<TelegramClient>,
+        /// The chat that holds the backup.
+        chat: i64,
+    },
+}
+
+const MAX_DEPTH: usize = 4;
+const MAX_FILES: usize = 500_000;
+
+fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_FILES {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            if depth < MAX_DEPTH {
+                walk(&entry.path(), depth + 1, out);
+            }
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(parsed) = naming::parse(&name) else { continue };
+        let Ok(meta) = entry.metadata() else { continue };
+        let date = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs() as i64);
+        out.push(FileEntry { name, parsed, size: meta.len(), date, origin: Origin::Path(entry.path()) });
+    }
+}
+
+impl Source {
+    /// Lists backup files. For Telegram, `deep == false` reads only back to the third newest
+    /// catalog (the cheap, normal case); `deep == true` reads the entire chat.
+    pub async fn scan(&self, deep: bool, progress: impl FnMut(ScanProgress) + Send) -> Res<Vec<FileEntry>> {
+        match self {
+            Self::Folder(dir) => {
+                let dir = dir.clone();
+                let mut out = Vec::new();
+                let out = tokio::task::spawn_blocking(move || {
+                    walk(&dir, 0, &mut out);
+                    out
+                })
+                .await
+                .map_err(|e| AppError::msg(e.to_string()))?;
+                Ok(out)
+            }
+            Self::Telegram { client, chat } => {
+                let files = client.scan(*chat, if deep { None } else { Some(3) }, progress).await?;
+                Ok(files.into_iter().map(FileEntry::from_remote).collect())
+            }
+        }
+    }
+
+    /// Finds the files for catalog entries that a quick scan did not reach (Telegram only).
+    pub async fn fetch_listed(&self, parts: &[&CatalogPart]) -> Res<Vec<FileEntry>> {
+        match self {
+            Self::Folder(_) => Ok(Vec::new()),
+            Self::Telegram { client, chat } => {
+                let ids: Vec<i64> = parts.iter().map(|p| p.message_id).collect();
+                let files = client.fetch_files(*chat, &ids).await?;
+                Ok(files.into_iter().map(FileEntry::from_remote).collect())
+            }
+        }
+    }
+
+    /// Opens `entry` for random-access reading.
+    ///
+    /// The returned reader may block the calling thread (Telegram); call it from a blocking task,
+    /// never from the UI thread or an async worker.
+    pub fn open(&self, entry: &FileEntry, purpose: Purpose, handle: &Handle) -> Res<Arc<dyn ReadAt>> {
+        match (&entry.origin, self) {
+            (Origin::Path(path), _) => Ok(Arc::new(FileSource::open(path)?)),
+            (Origin::Remote(file), Self::Telegram { client, .. }) => {
+                let block = match purpose {
+                    Purpose::Header => 64 * 1024,
+                    Purpose::Stream => ptg_telegram::MAX_BLOCK,
+                };
+                Ok(Arc::new(client.open(file, block, handle.clone())))
+            }
+            (Origin::Remote(_), Self::Folder(_)) => Err(AppError::msg("a Telegram file cannot be read from a folder")),
+        }
+    }
+}
+
+/// Reads exactly the header and encrypted metadata from the start of a container.
+pub fn read_prefix(file: &dyn ReadAt) -> Res<Vec<u8>> {
+    let size = file.len();
+    let first_len = size.min(64) as usize;
+    let mut head = vec![0u8; first_len];
+    file.read_exact_at(0, &mut head)?;
+    // The length fields sit in the first bytes and the rest follows; ask again with the real size.
+    let mut needed = required_prefix_length(&head)?;
+    if needed.is_none() {
+        let more = size.min(8 * 1024 + 64) as usize;
+        head = vec![0u8; more];
+        file.read_exact_at(0, &mut head)?;
+        needed = required_prefix_length(&head)?;
+    }
+    let total = needed.ok_or(ptg_core::PtgError::Corrupted)?;
+    if total as u64 > size {
+        return Err(ptg_core::PtgError::MissingChunk.into());
+    }
+    let mut prefix = vec![0u8; total];
+    file.read_exact_at(0, &mut prefix)?;
+    Ok(prefix)
+}
+
+/// Reads a whole (small) file, such as a catalog.
+pub fn read_all(file: &dyn ReadAt) -> Res<Vec<u8>> {
+    let size = usize::try_from(file.len()).map_err(|_| AppError::msg("file too large"))?;
+    let mut bytes = vec![0u8; size];
+    file.read_exact_at(0, &mut bytes)?;
+    Ok(bytes)
+}

@@ -75,6 +75,8 @@ import app.ptgallery.ui.settings.SecuritySettingsScreen
 import app.ptgallery.ui.settings.SettingsHubScreen
 import app.ptgallery.ui.settings.SettingsNavigation
 import app.ptgallery.ui.settings.SettingsViewModel
+import app.ptgallery.ui.settings.UpdatesScreen
+import app.ptgallery.ui.settings.UpdatesViewModel
 import app.ptgallery.ui.viewer.ViewerPlaylist
 import app.ptgallery.ui.viewer.ViewerScreen
 import app.ptgallery.ui.viewer.ViewerViewModel
@@ -99,6 +101,7 @@ object Routes {
     const val PRIVACY = "settings/privacy"
     const val DIAGNOSTICS = "settings/diagnostics"
     const val ABOUT = "settings/about"
+    const val UPDATES = "settings/updates"
     const val API_SETUP = "api-setup"
     const val LOGIN = "login"
     const val ENCRYPTION = "encryption"
@@ -366,6 +369,7 @@ private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootSta
                     encryption = { go(Routes.ENCRYPTION) }, account = { go(Routes.ACCOUNT) },
                     faces = { go(Routes.FACES) }, privacy = { go(Routes.PRIVACY) },
                     diagnostics = { go(Routes.DIAGNOSTICS) }, about = { go(Routes.ABOUT) },
+                    updates = { go(Routes.UPDATES) },
                 ),
                 back,
             )
@@ -395,6 +399,10 @@ private fun AppGraph(navigation: NavHostController, root: RootViewModel, rootSta
             DiagnosticsScreen(viewModel, back)
         }
         composable(Routes.ABOUT) { AboutScreen(back) }
+        composable(Routes.UPDATES) {
+            val viewModel: UpdatesViewModel = hiltViewModel()
+            UpdatesScreen(viewModel, back)
+        }
     }
 }
 

@@ -111,6 +111,9 @@ class AppDirectories(context: Context) {
     /** Where versions up to 1.3.0 kept thumbnails. */
     val cachedThumbnails = File(context.cacheDir, "thumbnails")
     val settings = File(context.filesDir, "datastore/settings.preferences_pb")
+
+    /** A downloaded app update waiting to be installed; deleted afterwards. */
+    val updates = File(context.cacheDir, "updates")
 }
 
 @Module
@@ -402,6 +405,9 @@ object AppModule {
 
     @Provides @Singleton
     fun notifications(@ApplicationContext context: Context) = BackupNotifications(context)
+
+    @Provides @Singleton
+    fun updateNotifications(@ApplicationContext context: Context) = app.ptgallery.update.UpdateNotifications(context)
 
     @Provides @Singleton
     fun coordinator(

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.EnhancedEncryption
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
@@ -68,6 +69,7 @@ class SettingsNavigation(
     val privacy: () -> Unit,
     val diagnostics: () -> Unit,
     val about: () -> Unit,
+    val updates: () -> Unit,
 )
 
 @Composable
@@ -109,6 +111,7 @@ fun SettingsHubScreen(viewModel: SettingsViewModel, state: SettingsUiState, navi
         NavigationRow("Face grouping", "On-device people groups", Icons.Default.Face, navigation.faces)
         NavigationRow("Privacy dashboard", "What stays here and what is uploaded", Icons.Default.PrivacyTip, navigation.privacy)
         NavigationRow("Diagnostics", "Status information for troubleshooting", Icons.Default.BugReport, navigation.diagnostics)
+        NavigationRow("App updates", "Version ${app.ptgallery.BuildConfig.VERSION_NAME}; install a newer one from GitHub", Icons.Default.SystemUpdate, navigation.updates)
         NavigationRow("About and licenses", "Version, privacy and open-source notices", Icons.Default.Info, navigation.about)
         SectionTitle("Appearance")
         ThemeMode.entries.forEach { mode ->

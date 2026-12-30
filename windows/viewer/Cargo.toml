@@ -1,0 +1,49 @@
+[package]
+name = "cloudgallery-viewer"
+description = "Cloud Gallery for Windows: a portable viewer for photos and videos backed up by the Android app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "cloudgallery_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cloudgallery"
+path = "src/main.rs"
+
+[dependencies]
+ptg-core = { path = "../ptg-core" }
+ptg-telegram = { path = "../ptg-telegram" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp"] }
+rfd = "0.18"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+zeroize = "1"
+thiserror = "2"
+
+[dependencies.windows-core]
+version = "0.101"
+
+[dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+    "Win32_System_Time",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D10",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+]

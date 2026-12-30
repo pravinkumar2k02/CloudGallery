@@ -1,7 +1,8 @@
 # Privacy
 
 Cloud Gallery is an independent app (1.0.0 was called Private Telegram Gallery). It is not made or endorsed by Telegram or
-Google. There is no developer server: the app talks only to Telegram, using your own account.
+Google. There is no developer server: the app talks to Telegram, using your own account, and to
+GitHub, only to look for and download app updates (see *App updates* below).
 
 ## What runs while the app is closed
 
@@ -12,6 +13,20 @@ is on screen.
 If face grouping is on, *Group faces while the app is closed* lets it carry on in the
 background too. It runs entirely on the phone and sends nothing anywhere. With it off, faces
 are grouped only while the app is on screen.
+
+## App updates
+
+*Settings → App updates* contacts **github.com**, but only when you tap *Check for updates*, or
+every day if you switch on *Check automatically* (off by default). A check asks GitHub for the
+newest release of this app; the request carries the app's name and version and, as with any web
+request, your IP address, which GitHub can see. It does not include anything about your photos,
+your Telegram account or your backup. Downloading an update fetches the APK from GitHub and
+nothing is installed without your confirmation.
+
+If you add a GitHub access token (only needed while the repository is private), it is stored
+encrypted on this phone, sent only to `api.github.com` and never to the file servers GitHub
+redirects to, and you can remove it at any time. GitHub's own privacy statement applies to
+these requests.
 
 ## What stays on your phone
 
@@ -77,6 +92,17 @@ Telegram's own privacy policy applies to your Telegram account.
 
 The in-app **Privacy dashboard** (Settings, Privacy dashboard) summarises this and provides
 these deletion controls.
+
+## The Windows viewer
+
+The Windows program is a separate download and runs on your PC. It has no server of its own and
+no analytics. It talks to Telegram, using your own account and your own API ID, only when you
+choose Telegram as the source (opening a folder of files needs no network at all), and it only
+reads: it never uploads, edits or deletes anything. Your passphrase or recovery key is typed in
+on the PC, used there, and kept only if you tick *Keep this PC unlocked*, protected by your
+Windows account. Decrypted media stays in memory except for copies you choose to save. Thumbnails
+cached on disk are encrypted. Everything it stores lives in the `data` folder beside the program,
+which you can delete. See [windows/README.md](windows/README.md).
 
 ## Face data
 

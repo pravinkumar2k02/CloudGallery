@@ -65,6 +65,29 @@ sample's rule (squared L2 distance of unit vectors below 0.8). It has not been r
 Test-only: JUnit 4 (EPL-1.0), Robolectric (MIT), Turbine (Apache-2.0), AndroidX Test
 (Apache-2.0).
 
+## Windows viewer (Rust)
+
+The Windows viewer in `windows/` is built from Rust crates, all open source and linked into the
+single executable (259 crates in total; the full list is in `windows/Cargo.lock`). Licences
+found among them: MIT, Apache-2.0, "MIT OR Apache-2.0" (most), Zlib, BSD-2/3-Clause, ISC,
+0BSD, BSL-1.0, Unlicense, Unicode-3.0 and, for the bundled fonts, OFL-1.1 and the Ubuntu
+Font Licence. One crate (`self_cell`) is "Apache-2.0 OR GPL-2.0-only"; it is used under
+Apache-2.0. There is no copyleft code in the program.
+
+| Crate | Version | Licence |
+|---|---|---|
+| egui / eframe | 0.38 | MIT OR Apache-2.0 (default fonts: OFL-1.1, Ubuntu Font Licence) |
+| grammers (client, session, mtproto, mtsender, crypto, tl-types) | 0.12 | MIT OR Apache-2.0 |
+| RustCrypto: aes-gcm, argon2, hkdf, hmac, sha2 | see `windows/Cargo.lock` | MIT OR Apache-2.0 |
+| image | 0.25 | MIT OR Apache-2.0 |
+| rfd | 0.18 | MIT |
+| tokio | 1 | MIT |
+| windows, windows-core | 0.101 | MIT OR Apache-2.0 |
+| serde, serde_json, thiserror, zeroize, log | 1 / 2 | MIT OR Apache-2.0 |
+
+Video playback uses the Media Foundation media engine and codecs that come with Windows; no
+codec is bundled. The Telegram protocol library does not use Telegram's TDLib.
+
 ## Telegram
 
 "Telegram" is a trademark of its owner. This app is not affiliated with or endorsed by

@@ -1,0 +1,802 @@
+//! Application state, the login → scan → unlock → gallery flow, and event handling.
+
+use crate::{
+    config::{DataDir, Settings, SourceChoice},
+    error::{AppError, Res},
+    jobs::{self, Event, Jobs},
+    library::{self, CatalogRef, Item, Library, Stage},
+    secure::Dpapi,
+    source::{FileEntry, Source},
+    thumbs::ThumbCache,
+    ui::{gallery::Gallery, viewer::Viewer},
+};
+use eframe::egui;
+use ptg_core::{PtgError, RecoverySecret, VaultKey, container::SealedHeader, hex::to_hex, recovery_key, vault::unlock};
+use ptg_telegram::{ApiCredentials, Chat, LoginStep, ScanProgress, TelegramClient};
+use std::{
+    collections::HashMap,
+    sync::{Arc, mpsc::{self, Receiver}},
+    time::{Duration, Instant},
+};
+
+/// What the window shows.
+pub enum Screen {
+    /// Choose where backups come from.
+    Welcome,
+    /// Telegram application credentials.
+    Credentials(CredentialsForm),
+    /// Telegram sign-in.
+    Login(LoginForm),
+    /// Choose the chat that holds the backup.
+    Chats(ChatPicker),
+    /// Waiting for something.
+    Busy(Busy),
+    /// Ask for the passphrase or recovery key.
+    Unlock(UnlockForm),
+    /// The photos and videos.
+    Gallery,
+    /// Something went wrong that needs a decision.
+    Problem(Problem),
+}
+
+/// Telegram credentials being typed.
+#[derive(Default)]
+pub struct CredentialsForm {
+    pub api_id: String,
+    pub api_hash: String,
+    pub error: Option<String>,
+}
+
+/// Where the sign-in is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoginStage {
+    /// Asking for the phone number.
+    Phone,
+    /// Asking for the code Telegram sent.
+    Code,
+    /// Asking for the two-step password (with Telegram's hint).
+    Password(Option<String>),
+}
+
+/// Telegram sign-in being typed.
+pub struct LoginForm {
+    pub stage: LoginStage,
+    pub phone: String,
+    pub code: String,
+    pub password: String,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// The list of chats to choose from.
+pub struct ChatPicker {
+    pub chats: Vec<Chat>,
+    pub selected: usize,
+}
+
+/// A waiting screen.
+pub struct Busy {
+    pub title: String,
+    pub detail: String,
+}
+
+/// How the person unlocks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SecretKind {
+    Passphrase,
+    RecoveryKey,
+}
+
+/// The unlock form.
+pub struct UnlockForm {
+    pub kind: SecretKind,
+    pub text: String,
+    pub remember: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub show: bool,
+}
+
+/// A failure with choices.
+pub struct Problem {
+    pub title: String,
+    pub detail: String,
+    pub offer_deep_scan: bool,
+}
+
+/// Thumbnail state.
+pub enum ThumbSlot {
+    /// Being fetched.
+    Loading,
+    /// Ready to draw.
+    Ready { texture: egui::TextureHandle, last_used: u64 },
+    /// No thumbnail exists or it could not be read.
+    Missing,
+}
+
+/// A short message shown at the bottom.
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+    pub until: Instant,
+}
+
+/// The program.
+pub struct App {
+    pub jobs: Jobs,
+    rx: Receiver<Event>,
+    pub data: DataDir,
+    pub settings: Settings,
+    pub screen: Screen,
+    pub telegram: Option<Arc<TelegramClient>>,
+    pub source: Option<Source>,
+    pub entries: Arc<Vec<FileEntry>>,
+    catalog_header: Option<(CatalogRef, SealedHeader)>,
+    pub vault: Option<VaultKey>,
+    pub library: Option<Arc<Library>>,
+    pub thumb_cache: Option<Arc<ThumbCache>>,
+    pub thumbs: HashMap<String, ThumbSlot>,
+    pub thumbs_in_flight: usize,
+    pub frame: u64,
+    pub gallery: Gallery,
+    pub viewer: Option<Viewer>,
+    pub toasts: Vec<Toast>,
+    pub show_settings: bool,
+    pub info_open: bool,
+    pub next_token: u64,
+    remember_after_unlock: bool,
+    #[cfg(debug_assertions)]
+    test_hooks_pending: bool,
+}
+
+const MAX_THUMBS_IN_FLIGHT: usize = 6;
+
+impl App {
+    /// Creates the app and starts whatever the saved settings call for.
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crate::ui::style::apply(&cc.egui_ctx);
+        let runtime = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(3)
+                .enable_all()
+                .thread_name("cloudgallery-io")
+                .build()
+                .expect("the async runtime starts"),
+        );
+        let (tx, rx) = mpsc::channel();
+        let data = DataDir::locate();
+        let settings = data.load_settings();
+        let mut app = Self {
+            jobs: Jobs::new(runtime, tx, cc.egui_ctx.clone()),
+            rx,
+            data,
+            settings,
+            screen: Screen::Welcome,
+            telegram: None,
+            source: None,
+            entries: Arc::new(Vec::new()),
+            catalog_header: None,
+            vault: None,
+            library: None,
+            thumb_cache: None,
+            thumbs: HashMap::new(),
+            thumbs_in_flight: 0,
+            frame: 0,
+            gallery: Gallery::default(),
+            viewer: None,
+            toasts: Vec::new(),
+            show_settings: false,
+            info_open: false,
+            next_token: 1,
+            remember_after_unlock: false,
+            #[cfg(debug_assertions)]
+            test_hooks_pending: false,
+        };
+        app.start();
+        app
+    }
+
+    /// Chooses the first screen from the saved settings.
+    fn start(&mut self) {
+        match self.settings.source.clone() {
+            SourceChoice::None => self.screen = Screen::Welcome,
+            SourceChoice::Folder(path) => {
+                if path.is_dir() {
+                    self.source = Some(Source::Folder(path));
+                    self.begin_scan(false);
+                } else {
+                    self.screen = Screen::Welcome;
+                }
+            }
+            SourceChoice::Telegram => self.connect_telegram(),
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    pub fn toast(&mut self, text: impl Into<String>, error: bool) {
+        self.toasts.push(Toast { text: text.into(), error, until: Instant::now() + Duration::from_secs(if error { 9 } else { 4 }) });
+    }
+
+    pub fn save_settings(&mut self) {
+        if let Err(error) = self.data.save_settings(&self.settings) {
+            self.toast(format!("Could not save settings: {error}"), true);
+        }
+    }
+
+    pub fn problem(&mut self, title: &str, detail: impl Into<String>, offer_deep_scan: bool) {
+        self.screen = Screen::Problem(Problem { title: title.into(), detail: detail.into(), offer_deep_scan });
+    }
+
+    pub fn busy(&mut self, title: &str, detail: &str) {
+        self.screen = Screen::Busy(Busy { title: title.into(), detail: detail.into() });
+    }
+
+    pub fn new_token(&mut self) -> u64 {
+        self.next_token += 1;
+        self.next_token
+    }
+
+    // ---------------------------------------------------------------- choosing a source
+
+    pub fn choose_folder(&mut self, path: std::path::PathBuf) {
+        self.settings.source = SourceChoice::Folder(path.clone());
+        self.save_settings();
+        self.reset_session_state();
+        self.source = Some(Source::Folder(path));
+        self.begin_scan(false);
+    }
+
+    pub fn choose_telegram(&mut self) {
+        self.settings.source = SourceChoice::Telegram;
+        self.save_settings();
+        self.reset_session_state();
+        self.connect_telegram();
+    }
+
+    /// Back to the start screen, forgetting what is loaded (not the saved credentials).
+    pub fn back_to_welcome(&mut self) {
+        self.reset_session_state();
+        self.settings.source = SourceChoice::None;
+        self.save_settings();
+        self.screen = Screen::Welcome;
+    }
+
+    fn reset_session_state(&mut self) {
+        self.viewer = None;
+        self.library = None;
+        self.vault = None;
+        self.catalog_header = None;
+        self.thumbs.clear();
+        self.thumbs_in_flight = 0;
+        self.thumb_cache = None;
+        self.entries = Arc::new(Vec::new());
+        self.gallery = Gallery::default();
+        self.source = None;
+    }
+
+    // ---------------------------------------------------------------- Telegram
+
+    pub fn connect_telegram(&mut self) {
+        let api_hash = self.data.load_api_hash();
+        let (Some(api_id), Some(api_hash)) = (self.settings.api_id, api_hash) else {
+            self.screen = Screen::Credentials(CredentialsForm {
+                api_id: self.settings.api_id.map(|i| i.to_string()).unwrap_or_default(),
+                ..Default::default()
+            });
+            return;
+        };
+        let client = {
+            let _inside_runtime = self.jobs.runtime.enter();
+            Arc::new(TelegramClient::connect(&ApiCredentials { api_id, api_hash }, &self.data.session_file(), Arc::new(Dpapi)))
+        };
+        self.telegram = Some(Arc::clone(&client));
+        self.busy("Connecting to Telegram", "Checking your saved sign-in…");
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            let result = client.is_authorized().await.map_err(AppError::from);
+            jobs.send(Event::Authorized(result));
+        });
+    }
+
+    pub fn save_credentials(&mut self, api_id: i32, api_hash: &str) {
+        self.settings.api_id = Some(api_id);
+        self.save_settings();
+        if let Err(error) = self.data.save_api_hash(api_hash) {
+            self.toast(format!("Could not save the credentials: {error}"), true);
+        }
+        self.connect_telegram();
+    }
+
+    pub fn request_code(&mut self, phone: String) {
+        let Some(client) = self.telegram.clone() else { return };
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            jobs.send(Event::CodeSent(client.request_code(&phone).await.map_err(AppError::from)));
+        });
+    }
+
+    pub fn submit_code(&mut self, code: String) {
+        let Some(client) = self.telegram.clone() else { return };
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            jobs.send(Event::CodeChecked(client.submit_code(&code).await.map_err(AppError::from)));
+        });
+    }
+
+    pub fn submit_password(&mut self, password: String) {
+        let Some(client) = self.telegram.clone() else { return };
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            jobs.send(Event::PasswordChecked(client.submit_password(&password).await.map_err(AppError::from)));
+        });
+    }
+
+    fn after_sign_in(&mut self) {
+        if self.settings.chat_id.is_some() {
+            self.begin_scan(false);
+        } else {
+            self.load_chats();
+        }
+    }
+
+    pub fn load_chats(&mut self) {
+        let Some(client) = self.telegram.clone() else { return };
+        self.busy("Reading your chats", "Looking for places a backup can be stored…");
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            jobs.send(Event::Chats(client.chats().await.map_err(AppError::from)));
+        });
+    }
+
+    pub fn choose_chat(&mut self, chat: &Chat) {
+        self.settings.chat_id = Some(chat.id);
+        self.settings.chat_title = Some(chat.title.clone());
+        self.save_settings();
+        self.begin_scan(false);
+    }
+
+    pub fn sign_out_telegram(&mut self) {
+        if let Some(client) = self.telegram.take() {
+            let jobs = self.jobs.clone();
+            self.jobs.spawn(async move {
+                let _ = client.sign_out().await;
+                drop(jobs);
+            });
+        }
+        self.data.forget_telegram();
+        self.data.forget_vault_key();
+        self.settings.chat_id = None;
+        self.settings.chat_title = None;
+        self.settings.remember_unlock = false;
+        self.back_to_welcome();
+    }
+
+    // ---------------------------------------------------------------- scanning and unlocking
+
+    pub fn begin_scan(&mut self, deep: bool) {
+        let source = match (&self.settings.source, &self.telegram) {
+            (SourceChoice::Folder(path), _) => Source::Folder(path.clone()),
+            (SourceChoice::Telegram, Some(client)) => match self.settings.chat_id {
+                Some(chat) => Source::Telegram { client: Arc::clone(client), chat },
+                None => return self.load_chats(),
+            },
+            _ => return,
+        };
+        self.source = Some(source.clone());
+        let detail = match &source {
+            Source::Folder(path) => format!("Reading {}", path.display()),
+            Source::Telegram { .. } if deep => "Reading the whole chat. This can take a while for large backups.".to_owned(),
+            Source::Telegram { .. } => "Finding the newest catalog and any newer uploads…".to_owned(),
+        };
+        self.busy("Looking for your backup", &detail);
+        let jobs = self.jobs.clone();
+        self.jobs.spawn(async move {
+            let progress_jobs = jobs.clone();
+            let result = source.scan(deep, move |p| progress_jobs.send(Event::ScanProgress(p))).await;
+            jobs.send(Event::Scanned(result));
+        });
+    }
+
+    fn on_scanned(&mut self, result: Res<Vec<FileEntry>>) {
+        let entries = match result {
+            Ok(entries) => entries,
+            Err(error) => return self.problem("Could not look for your backup", error.to_string(), false),
+        };
+        self.entries = Arc::new(entries);
+        let catalogs = library::catalogs(&self.entries);
+        let Some(newest) = catalogs.first().cloned() else {
+            let (where_, deep) = match &self.source {
+                Some(Source::Folder(_)) => ("this folder", false),
+                _ => ("this chat", true),
+            };
+            return self.problem(
+                "No backup found",
+                format!("There is no Cloud Gallery catalog in {where_}. Check that you chose the place the phone app backs up to."),
+                deep,
+            );
+        };
+        let Some(source) = self.source.clone() else { return };
+        self.busy("Opening your backup", "Reading the key information…");
+        let jobs = self.jobs.clone();
+        self.jobs.blocking(move |jobs2| {
+            let result = library::read_catalog_header(&source, &newest, &jobs2.handle()).map(|h| (newest, h));
+            drop(jobs);
+            match result {
+                Ok(pair) => {
+                    // Passed through the event as a header; the catalog ref is re-derived on arrival.
+                    jobs2.send(Event::CatalogHeader(Ok(pair.1)));
+                }
+                Err(error) => jobs2.send(Event::CatalogHeader(Err(error))),
+            }
+        });
+    }
+
+    fn on_catalog_header(&mut self, result: Res<SealedHeader>) {
+        let header = match result {
+            Ok(header) => header,
+            Err(error) => return self.problem("The backup could not be read", error.to_string(), true),
+        };
+        let newest = library::catalogs(&self.entries).into_iter().next();
+        let Some(newest) = newest else { return };
+        let vault_id = header.header.vault_id;
+        self.catalog_header = Some((newest, header));
+
+        // Already unlocked in this session (refresh), or remembered on this PC.
+        let known = self
+            .vault
+            .clone()
+            .filter(|v| *v.id() == vault_id)
+            .or_else(|| if self.settings.remember_unlock { self.data.remembered_vault_key().filter(|v| *v.id() == vault_id) } else { None });
+        if let Some(vault) = known {
+            return self.begin_library(vault);
+        }
+        if self.catalog_header.as_ref().is_some_and(|(_, h)| h.header.key_slots.is_empty()) {
+            return self.problem(
+                "This backup cannot be opened on a PC",
+                "It was made in device-bound mode: its key never left the phone that made it. \
+                 On the phone, switch the backup to a passphrase (Settings → Security), let it back up again, then try here.",
+                false,
+            );
+        }
+        self.screen = Screen::Unlock(UnlockForm {
+            kind: SecretKind::Passphrase,
+            text: String::new(),
+            remember: self.settings.remember_unlock,
+            busy: false,
+            error: None,
+            show: false,
+        });
+        // Test hook for automated screenshots. Compiled into debug builds only.
+        #[cfg(debug_assertions)]
+        if let Ok(passphrase) = std::env::var("CLOUDGALLERY_TEST_PASSPHRASE") {
+            self.try_unlock(SecretKind::Passphrase, passphrase, false);
+        }
+    }
+
+    pub fn try_unlock(&mut self, kind: SecretKind, text: String, remember: bool) {
+        let Some((_, header)) = self.catalog_header.as_ref().map(|(c, h)| (c.clone(), h.header.clone())) else { return };
+        let secret = match kind {
+            SecretKind::Passphrase => RecoverySecret::Passphrase(text),
+            SecretKind::RecoveryKey => match recovery_key::parse(&text) {
+                Some(key) => RecoverySecret::Key(key),
+                None => {
+                    if let Screen::Unlock(form) = &mut self.screen {
+                        form.busy = false;
+                        form.error = Some("That is not a valid recovery key. Check for a mistyped character (it has a checksum).".into());
+                    }
+                    return;
+                }
+            },
+        };
+        self.remember_after_unlock = remember;
+        let jobs = self.jobs.clone();
+        self.jobs.blocking(move |_| {
+            let result = unlock(&header.vault_id, &header.key_slots, &secret).map_err(AppError::from);
+            jobs.send(Event::Unlocked(result));
+        });
+    }
+
+    fn on_unlocked(&mut self, result: Res<VaultKey>) {
+        match result {
+            Ok(vault) => {
+                if self.remember_after_unlock {
+                    match self.data.remember_vault_key(&vault) {
+                        Ok(()) => self.settings.remember_unlock = true,
+                        Err(error) => self.toast(format!("Could not remember the key: {error}"), true),
+                    }
+                } else {
+                    self.data.forget_vault_key();
+                    self.settings.remember_unlock = false;
+                }
+                self.save_settings();
+                self.begin_library(vault);
+            }
+            Err(AppError::Backup(PtgError::WrongSecret)) => {
+                if let Screen::Unlock(form) = &mut self.screen {
+                    form.busy = false;
+                    form.error = Some("That passphrase or recovery key does not open this backup.".into());
+                }
+            }
+            Err(error) => {
+                if let Screen::Unlock(form) = &mut self.screen {
+                    form.busy = false;
+                    form.error = Some(error.to_string());
+                }
+            }
+        }
+    }
+
+    fn begin_library(&mut self, vault: VaultKey) {
+        let Some(source) = self.source.clone() else { return };
+        self.busy("Opening your gallery", "Decrypting the catalog…");
+        self.vault = Some(vault.clone());
+        let entries = Arc::clone(&self.entries);
+        self.jobs.blocking(move |jobs| {
+            let progress_jobs = jobs.clone();
+            let result = library::load_library(&source, &entries, &vault, &jobs.handle(), move |stage| {
+                progress_jobs.send(Event::LibraryStage(stage));
+            });
+            jobs.send(Event::Library(result));
+        });
+    }
+
+    fn on_library(&mut self, result: Res<Library>) {
+        match result {
+            Ok(library) => {
+                self.thumb_cache = ThumbCache::new(&self.data, &library.vault).map(Arc::new);
+                self.thumbs.clear();
+                self.thumbs_in_flight = 0;
+                self.gallery = Gallery::default();
+                self.library = Some(Arc::new(library));
+                self.viewer = None;
+                self.screen = Screen::Gallery;
+                #[cfg(debug_assertions)]
+                {
+                    self.test_hooks_pending = true;
+                }
+            }
+            Err(AppError::Backup(PtgError::CatalogCorrupted)) => self.problem(
+                "The backup catalog is damaged",
+                "The newest catalog could not be verified, and no older one worked. Searching the whole chat can still find your photos.",
+                true,
+            ),
+            Err(error) => self.problem("The gallery could not be opened", error.to_string(), true),
+        }
+    }
+
+    /// Locks the vault and asks for the secret again.
+    pub fn lock(&mut self) {
+        self.data.forget_vault_key();
+        self.settings.remember_unlock = false;
+        self.save_settings();
+        self.viewer = None;
+        self.library = None;
+        self.vault = None;
+        self.thumbs.clear();
+        self.thumbs_in_flight = 0;
+        self.thumb_cache = None;
+        self.begin_scan(false);
+    }
+
+    // ---------------------------------------------------------------- thumbnails and viewing
+
+    /// Starts loading thumbnails for the items drawn this frame.
+    pub fn request_thumbs(&mut self, wanted: &[Arc<Item>]) {
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        for item in wanted {
+            if self.thumbs_in_flight >= MAX_THUMBS_IN_FLIGHT {
+                break;
+            }
+            if self.thumbs.contains_key(&item.id) {
+                continue;
+            }
+            self.thumbs.insert(item.id.clone(), ThumbSlot::Loading);
+            self.thumbs_in_flight += 1;
+            let (source, item, vault, cache) = (source.clone(), Arc::clone(item), library.vault.clone(), self.thumb_cache.clone());
+            self.jobs.blocking(move |jobs| jobs::load_thumbnail(jobs, &source, &item, &vault, cache.as_ref()));
+        }
+    }
+
+    fn evict_thumbs(&mut self) {
+        const KEEP: usize = 1200;
+        if self.thumbs.len() <= KEEP {
+            return;
+        }
+        let frame = self.frame;
+        let mut stale: Vec<(String, u64)> = self
+            .thumbs
+            .iter()
+            .filter_map(|(id, slot)| match slot {
+                ThumbSlot::Ready { last_used, .. } if frame.saturating_sub(*last_used) > 30 => Some((id.clone(), *last_used)),
+                _ => None,
+            })
+            .collect();
+        stale.sort_by_key(|(_, used)| *used);
+        for (id, _) in stale.into_iter().take(self.thumbs.len() - KEEP + 200) {
+            self.thumbs.remove(&id);
+        }
+    }
+
+    // ---------------------------------------------------------------- events
+
+    fn handle(&mut self, ctx: &egui::Context, event: Event) {
+        match event {
+            Event::Authorized(Ok(true)) => self.after_sign_in(),
+            Event::Authorized(Ok(false)) => {
+                self.screen = Screen::Login(LoginForm {
+                    stage: LoginStage::Phone,
+                    phone: String::new(),
+                    code: String::new(),
+                    password: String::new(),
+                    busy: false,
+                    error: None,
+                });
+            }
+            Event::Authorized(Err(error)) => self.problem("Could not reach Telegram", error.to_string(), false),
+            Event::CodeSent(result) => {
+                if let Screen::Login(form) = &mut self.screen {
+                    form.busy = false;
+                    match result {
+                        Ok(()) => {
+                            form.stage = LoginStage::Code;
+                            form.error = None;
+                        }
+                        Err(error) => form.error = Some(error.to_string()),
+                    }
+                }
+            }
+            Event::CodeChecked(result) => match result {
+                Ok(LoginStep::Done) => self.after_sign_in(),
+                Ok(LoginStep::PasswordNeeded(hint)) => {
+                    if let Screen::Login(form) = &mut self.screen {
+                        form.busy = false;
+                        form.error = None;
+                        form.stage = LoginStage::Password(hint);
+                    }
+                }
+                Err(error) => {
+                    if let Screen::Login(form) = &mut self.screen {
+                        form.busy = false;
+                        form.error = Some(error.to_string());
+                    }
+                }
+            },
+            Event::PasswordChecked(result) => match result {
+                Ok(()) => self.after_sign_in(),
+                Err(error) => {
+                    if let Screen::Login(form) = &mut self.screen {
+                        form.busy = false;
+                        form.error = Some(error.to_string());
+                    }
+                }
+            },
+            Event::Chats(Ok(chats)) => {
+                let selected = self
+                    .settings
+                    .chat_id
+                    .and_then(|id| chats.iter().position(|c| c.id == id))
+                    .unwrap_or(0);
+                self.screen = Screen::Chats(ChatPicker { chats, selected });
+            }
+            Event::Chats(Err(error)) => self.problem("Could not read your chats", error.to_string(), false),
+            Event::ScanProgress(ScanProgress { messages, files }) => {
+                if let Screen::Busy(busy) = &mut self.screen {
+                    busy.detail = format!("Looked at {messages} messages, found {files} backup files…");
+                }
+            }
+            Event::Scanned(result) => self.on_scanned(result),
+            Event::CatalogHeader(result) => self.on_catalog_header(result),
+            Event::Unlocked(result) => self.on_unlocked(result),
+            Event::LibraryStage(stage) => {
+                if let Screen::Busy(busy) = &mut self.screen {
+                    busy.detail = match stage {
+                        Stage::ReadingCatalog => "Decrypting the catalog…".into(),
+                        Stage::Locating { done, total } => format!("Locating {total} files ({done} done)…"),
+                        Stage::CheckingNewUploads { done, total } => format!("Checking {total} new uploads ({done} done)…"),
+                    };
+                }
+            }
+            Event::Library(result) => self.on_library(result),
+            Event::Thumb { id, image } => {
+                self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
+                let slot = match image {
+                    Some(image) => ThumbSlot::Ready {
+                        texture: ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR),
+                        last_used: self.frame,
+                    },
+                    None => ThumbSlot::Missing,
+                };
+                self.thumbs.insert(id, slot);
+            }
+            Event::Picture { token, result } => self.on_picture(ctx, token, result),
+            Event::VideoReady { token, reader } => self.on_video_ready(ctx, token, reader),
+            Event::Saved(result) => match result {
+                Ok(path) => self.toast(format!("Saved a verified copy to {}", path.display()), false),
+                Err(error) => self.toast(format!("Could not save the copy: {error}"), true),
+            },
+        }
+    }
+
+    fn poll_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.rx.try_recv() {
+            self.handle(ctx, event);
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.frame += 1;
+        self.poll_events(ctx);
+        self.toasts.retain(|t| t.until > Instant::now());
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        self.evict_thumbs();
+        self.update_video(ctx);
+        #[cfg(debug_assertions)]
+        self.run_test_hooks(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        crate::ui::draw(self, ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(client) = self.telegram.take() {
+            client.shutdown();
+        }
+    }
+}
+
+/// Short text for a vault id, for display.
+pub fn short_id(id: &[u8; 16]) -> String {
+    to_hex(&id[..4])
+}
+
+#[cfg(debug_assertions)]
+impl App {
+    /// Debug-only: lets a script put the window in a known state for screenshots.
+    /// `CLOUDGALLERY_TEST_FILTER` = photos|videos|favorites|album:<name>, `CLOUDGALLERY_TEST_SEARCH`,
+    /// `CLOUDGALLERY_TEST_OPEN` = index in the visible list, `CLOUDGALLERY_TEST_INFO` = 1.
+    fn run_test_hooks(&mut self, ctx: &egui::Context) {
+        if !self.test_hooks_pending || self.library.is_none() {
+            return;
+        }
+        self.test_hooks_pending = false;
+        use crate::ui::gallery::Filter;
+        if let Ok(filter) = std::env::var("CLOUDGALLERY_TEST_FILTER") {
+            self.gallery.filter = match filter.as_str() {
+                "photos" => Filter::Photos,
+                "videos" => Filter::Videos,
+                "favorites" => Filter::Favorites,
+                other => match other.strip_prefix("album:") {
+                    Some(name) => self
+                        .library
+                        .as_ref()
+                        .and_then(|l| l.albums.iter().find(|a| a.name == name))
+                        .map_or(Filter::All, |a| Filter::Album(a.id.clone())),
+                    None => Filter::All,
+                },
+            };
+        }
+        if let Ok(search) = std::env::var("CLOUDGALLERY_TEST_SEARCH") {
+            self.gallery.search = search;
+        }
+        if let Ok(size) = std::env::var("CLOUDGALLERY_TEST_THUMB") {
+            self.settings.thumb_size = size.parse().unwrap_or(150.0);
+        }
+        if std::env::var("CLOUDGALLERY_TEST_INFO").is_ok() {
+            self.info_open = true;
+        }
+        if let Ok(index) = std::env::var("CLOUDGALLERY_TEST_OPEN")
+            && let Ok(index) = index.parse::<usize>()
+            && let Some(library) = self.library.clone()
+        {
+            let oldest = self.settings.oldest_first;
+            self.gallery.refresh(&library, oldest);
+            self.open_viewer(ctx, index);
+        }
+    }
+}

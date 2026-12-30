@@ -269,6 +269,58 @@ class name of exceptions. R8 removes `Log.v/d/i` in release builds. A unit test 
 other production code writes to logcat or standard output. Diagnostics contain only states,
 counts and error codes.
 
+## App updates
+
+The updater is the one place where the app installs code it downloaded, so it assumes that the
+network, the download server and a swapped file are all hostile, and that only the signing key
+is trusted.
+
+* Only `https` addresses on `github.com`, `api.github.com` and `*.githubusercontent.com`, on the
+  default port, without embedded credentials, are contacted; every redirect hop is checked
+  against that list again, and at most five are followed. The optional access token is sent only
+  to the host the request started at and is dropped on any redirect to another host.
+* The release must be a final (not draft, not pre-release) release with a plain version tag; the
+  APK is the only asset that is a non-debug `.apk` of plausible size, otherwise nothing is offered.
+  Nothing downloads until you tap, and the file is saved under a temporary name.
+* The download must match the size in the release exactly and, when GitHub reports one, its
+  SHA-256. Then `PackageManager` must read it as this app (same package name), with a higher
+  version code, signed by exactly the same certificates as the installed app (compared by SHA-256).
+  A file that fails any step is deleted without being handed to the installer.
+* Android's installer then repeats the signature check itself and shows its own confirmation, so
+  an update can never change who controls the app. A change of signing key cannot be installed
+  this way.
+* `REQUEST_INSTALL_PACKAGES` is the only added permission. It lets the app hand the verified file
+  to the installer once you allow it in Android's *Install unknown apps* settings for this app.
+* The access token is encrypted with the same device key as the other small secrets, is accepted
+  only in GitHub's character set (it goes into an HTTP header), is never logged, and is not
+  kept in saved screen state.
+* An attacker who controls the GitHub account and can sign with the app's key could publish a
+  malicious update; protect the signing key and the account. An attacker who controls only the
+  account or the network cannot get a file installed, because they lack the signing key.
+
+## The Windows viewer
+
+* **Same format, second implementation.** `windows/ptg-core` re-implements the `.ptg` reader in
+  Rust. Every header, metadata block, chunk and trailer is authenticated before use; truncated,
+  reordered and swapped parts are rejected; limits on header size, KDF cost and chunk counts
+  apply before anything is allocated. It is tested against fixtures written by the Kotlin code,
+  and the Kotlin tests read the same fixtures.
+* **No secrets in plaintext on disk.** The Telegram session, the *api_hash* and an optionally
+  remembered vault key are protected with Windows DPAPI (with an application-specific entropy
+  value). Thumbnails are cached encrypted. Passphrases and recovery keys are written nowhere
+  unless *Keep this PC unlocked* is ticked. Derived keys are held in buffers that are zeroised
+  when dropped; the text typed into a box passes through ordinary UI memory, as in any program.
+  DPAPI protects against other accounts and copied files, not against malware running as you.
+* **Read only.** The Telegram client searches the chat and downloads files; it has no upload,
+  edit or delete calls. *Sign out* ends this PC's session.
+* **Video** is streamed from the decrypting reader into Windows' media engine through an in-memory
+  stream, so decrypted video is not written to disk. The media engine and the system's codecs
+  parse untrusted container data; this is the largest attack surface in the viewer, and it is
+  Microsoft's code. Keep Windows updated.
+* **Saved copies** are written only after every part and the SHA-256 of the original are verified;
+  a failed copy is deleted.
+* The Telegram connection could not be tested against a real account (see README).
+
 ## Third-party binaries
 
 TDLib arrives as a prebuilt native library from `dev.g000sha256:tdl-coroutines-android`.

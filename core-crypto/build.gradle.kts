@@ -30,3 +30,12 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
 }
+
+tasks.withType<Test>().configureEach {
+    // `-Pptg.fixtures.out=<dir>` makes InteropFixtureTest rewrite the golden files shared with the
+    // Windows viewer's Rust reader (windows/ptg-core/tests/fixtures).
+    providers.gradleProperty("ptg.fixtures.out").orNull?.let { systemProperty("ptg.fixtures.out", it) }
+    // `-Pptg.demo.out=<dir> -Pptg.demo.media=<dir>` builds the demo vault for trying the viewer.
+    providers.gradleProperty("ptg.demo.out").orNull?.let { systemProperty("ptg.demo.out", it) }
+    providers.gradleProperty("ptg.demo.media").orNull?.let { systemProperty("ptg.demo.media", it) }
+}

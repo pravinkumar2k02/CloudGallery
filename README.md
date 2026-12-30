@@ -11,7 +11,8 @@ Version 1.0.0 was called *Private Telegram Gallery*. 1.1.0 installs over it and 
 
 Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 [PRIVACY](PRIVACY.md) · [TELEGRAM_SETUP](TELEGRAM_SETUP.md) ·
-[RECOVERY_GUIDE](RECOVERY_GUIDE.md) · [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md)
+[RECOVERY_GUIDE](RECOVERY_GUIDE.md) · [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES.md) ·
+[Windows viewer](windows/README.md)
 
 ## What the app does
 
@@ -97,6 +98,17 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 * **Browsing a backup:** tap opens, long press selects, and the checkbox appears only while
   selecting. A backup album shows only its own items.
 * **Settings** is on every main screen; Back returns to where you were.
+* **App updates** (Settings → App updates, from 1.9.0): *Check for updates* asks GitHub for the
+  newest release; if it is newer, *Download and install* fetches the APK, checks its size and
+  SHA-256 against the release, checks that it is this app, newer, and signed with the same key
+  as the installed one, and only then hands it to Android's installer, which asks you to
+  confirm. An optional daily check only shows a notification; nothing downloads without your
+  tap. While the GitHub repository is private, the screen takes a read-only access token
+  (stored encrypted, sent only to `api.github.com`). The first time, Android asks you to allow
+  this app to install updates. Debug builds can check but not install.
+* **Windows viewer** ([windows/](windows/README.md)): a portable Rust program that opens the same
+  backup on a PC with the same passphrase or recovery key, straight from Telegram or from a
+  folder of `.ptg` files. It only reads.
 
 ## Requirements
 
@@ -199,8 +211,19 @@ app          (Android)
   faces/     ML Kit detection, LiteRT embeddings, indexer, corrections
   lock/      app lock and BiometricPrompt
   ui/        Compose Material 3, one activity, MVVM view models, navigation
+  update/    the in-app updater: GitHub release client, APK verification, PackageInstaller
   di/        Hilt; di/TelegramVariant differs between debug and release
+windows/     (Rust)       the Windows viewer; its own workspace, see windows/README.md
+  ptg-core      the .ptg format again, in Rust, tested against files the Kotlin code wrote
+  ptg-telegram  reads the backup chat over MTProto
+  viewer        egui application, Media Foundation video player, DPAPI storage
 ```
+
+The Android app is deliberately **not** written in Rust: it depends on Jetpack Compose, Room with
+SQLCipher, ML Kit, Media3, WorkManager, the Keystore, biometrics and MediaStore, none of which
+has a Rust equivalent, so a rewrite could not keep every feature and would risk real backups.
+The format code exists in both languages, and the fixtures in `windows/ptg-core/tests/fixtures`
+(written by `InteropFixtureTest`) make each side check the other.
 
 Feature modules were not split further. For one app module, the package boundaries above
 give the same separation with a simpler build. Platform services sit behind interfaces
@@ -369,6 +392,17 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
+For **1.9.0** (the Windows viewer and in-app updates), all 362 Kotlin JVM tests pass (app 232,
+`core-common` 82, `core-crypto` 48, 2 skipped as before), Android lint is clean, and the signed
+release APK carries the same certificate as earlier releases. The Rust workspace's 46 tests pass
+(`ptg-core` 25, of which 15 read files the Kotlin code wrote; `ptg-telegram` 4; viewer 17) and
+`cargo clippy` is clean. The Windows program was run on Windows 11: the sample vault opened with
+its passphrase, thumbnails, the viewer and a sample video; clips with 90, 180 and 270 degree phone
+rotation were checked with the player run without a window; and the portable zip started from an
+empty folder. **Not done:** signing in to Telegram
+from the Windows program (it needs your `api_id`, `api_hash` and a login code), and installing an
+update through the Android installer on a physical phone.
+
 For **1.8.0** (*Check for new files*), the 209 app JVM tests pass, including new ones for the
 choices, the timer each one sets, and the scheduler calls when the choice changes; `core-common`
 and `core-crypto` were not changed or re-run. The debug build with the fake Telegram, offline on
@@ -454,7 +488,12 @@ checked on one 360×800 dp phone, and the video player at five sizes in tests.
 **Gaps. Treat these as untested:**
 
 * **Real Telegram:** sign-in, upload, download, deletion, private-chat checks and flood waits.
-  The release APK was never signed in.
+  The release APK was never signed in, and neither was the Windows viewer: its Telegram login
+  and download are untested, while its reading and decryption are tested against files written
+  by the Android code.
+* **The in-app updater against GitHub and a real installation.** The release client, checksum,
+  redirect and token handling are tested against a local server, and the version, asset and
+  signer rules by unit tests, but the Android installer hand-over has not been run on a phone.
 * Physical phones, TalkBack, a real biometric prompt, and process kill or reboot on a device
   (resume logic is tested on the JVM).
 * Face grouping accuracy: tried only on a handful of studio portraits of five people.
@@ -463,6 +502,10 @@ checked on one 360×800 dp phone, and the video player at five sizes in tests.
   streaming is tested with 64 MiB of generated data.
 
 ## Install the release APK
+
+From 1.9.0 on, an installed app can update itself: Settings → App updates (see above). The first
+install, and the Windows viewer (`CloudGallery-Windows-<version>-portable.zip`), come from the
+Releases page.
 
 Download the APK from the repository's Releases page and open it on the phone (allow
 installing from your browser or file manager when asked). Then enter your own Telegram API

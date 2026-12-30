@@ -119,6 +119,12 @@ data class AppSettings(
     val catalogDirty: Boolean = false,
     /** Largest upload part, lowered if Telegram rejects a size. 0 = default. */
     val partSizeCapBytes: Long = 0,
+
+    /** Look for a new app version about once a day (off until the user asks for it). */
+    val updateCheckEnabled: Boolean = false,
+    val lastUpdateCheckMs: Long = 0,
+    /** The release a notification was already shown for, so that it appears once. */
+    val updateNotifiedTag: String = "",
 ) {
     val networkPolicy: NetworkPolicySettings
         get() = NetworkPolicySettings(

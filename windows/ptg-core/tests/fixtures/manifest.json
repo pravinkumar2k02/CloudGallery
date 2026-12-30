@@ -1,0 +1,189 @@
+{
+    "note": "Written by InteropFixtureTest in core-crypto. Test secrets only; never used for real data.",
+    "format": 1,
+    "vaults": [
+        {
+            "name": "main",
+            "portable": true,
+            "directory": "main",
+            "vaultId": "2d89e6ed9efc9b30867b2c4b4ec572ff",
+            "passphraseCodePoints": [
+                67,
+                97,
+                102,
+                101,
+                769,
+                32,
+                9312,
+                32,
+                64257,
+                110,
+                97,
+                108,
+                32,
+                112,
+                97,
+                115,
+                115,
+                160,
+                112,
+                104,
+                114,
+                97,
+                115,
+                101
+            ],
+            "recoveryKey": "143E-CRCP-KKGX-NK89-WCYG-RFA0-HH8A-F35J-5F99",
+            "argon2MemoryKiB": 19456,
+            "argon2Iterations": 2,
+            "argon2Parallelism": 1,
+            "catalog": "ptgc_2d89e6ed9efc9b30867b2c4b4ec572ff_7_300c067b1b293e24.ptg",
+            "catalogSequence": 7,
+            "objects": [
+                {
+                    "label": "photo-v1",
+                    "objectId": "14c2674ce8d82457b9a94af213fb3ccd",
+                    "kind": "PHOTO",
+                    "displayName": "IMG_0001.jpg",
+                    "size": 2807,
+                    "sha256": "abd1ca5373d81e33e0778578397fb0efcabe6a764eedebca242ed6d699ce4857",
+                    "chunkSize": 4096,
+                    "hasPreview": true,
+                    "plaintext": "photo-v1.bin",
+                    "parts": [
+                        "ptg_14c2674ce8d82457b9a94af213fb3ccd_0_95143de606f01892.ptg"
+                    ]
+                },
+                {
+                    "label": "photo-v2",
+                    "objectId": "183f0ec328f9908d6b9405f9813113e7",
+                    "kind": "PHOTO",
+                    "displayName": "IMG_0001_edit.jpg",
+                    "size": 5474,
+                    "sha256": "9b6a238a96b1f94811f01d65497257c9585bd69b640658e2175874162bf126b4",
+                    "chunkSize": 4096,
+                    "hasPreview": true,
+                    "plaintext": "photo-v2.bin",
+                    "parts": [
+                        "ptg_183f0ec328f9908d6b9405f9813113e7_0_4d9dd7d2fde7a0b7.ptg"
+                    ]
+                },
+                {
+                    "label": "video-1",
+                    "objectId": "bd21f5cdde7a14722938ea21c224f15f",
+                    "kind": "VIDEO",
+                    "displayName": "VID_0002.mp4",
+                    "size": 20000,
+                    "sha256": "616d755b1637d3b3bd8b3a883cc093b0cb519b5d35d84bd7236ca70f320c8958",
+                    "chunkSize": 4096,
+                    "hasPreview": true,
+                    "plaintext": "video-1.bin",
+                    "parts": [
+                        "ptg_bd21f5cdde7a14722938ea21c224f15f_0_a7c71a2ae2b3f47a.ptg",
+                        "ptg_bd21f5cdde7a14722938ea21c224f15f_1_671b49034b1363b8.ptg",
+                        "ptg_bd21f5cdde7a14722938ea21c224f15f_2_1b5844c238416f94.ptg"
+                    ]
+                },
+                {
+                    "label": "empty-1",
+                    "objectId": "964d47f5beb267dbe18cd77c7d7401b0",
+                    "kind": "PHOTO",
+                    "displayName": "empty.jpg",
+                    "size": 0,
+                    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "chunkSize": 4096,
+                    "hasPreview": false,
+                    "plaintext": "empty-1.bin",
+                    "parts": [
+                        "ptg_964d47f5beb267dbe18cd77c7d7401b0_0_eb6c9ac7811c12cd.ptg"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "lanes",
+            "portable": true,
+            "directory": "lanes",
+            "vaultId": "db916bb338b9e8e9dcdf6ea1e07ba5f6",
+            "passphraseCodePoints": [
+                108,
+                97,
+                110,
+                101,
+                115,
+                32,
+                252,
+                98,
+                101,
+                114,
+                32,
+                115,
+                101,
+                99,
+                114,
+                101,
+                116,
+                32,
+                49,
+                50,
+                51,
+                52,
+                53,
+                54,
+                55,
+                56,
+                57,
+                48
+            ],
+            "argon2MemoryKiB": 20480,
+            "argon2Iterations": 3,
+            "argon2Parallelism": 2,
+            "objects": [
+                {
+                    "label": "lanes-photo",
+                    "objectId": "c92583700115ccb31c6f47a3649d1e94",
+                    "kind": "PHOTO",
+                    "displayName": "lanes.jpg",
+                    "size": 1413,
+                    "sha256": "f6941d3bc5fc467ba032bfee843cdb411003671f54ed254aef7782aa3491ec99",
+                    "chunkSize": 4096,
+                    "hasPreview": true,
+                    "plaintext": "lanes-photo.bin",
+                    "parts": [
+                        "ptg_c92583700115ccb31c6f47a3649d1e94_0_6442649f10b1fd88.ptg"
+                    ]
+                }
+            ]
+        },
+        {
+            "name": "bound",
+            "portable": false,
+            "directory": "bound",
+            "vaultId": "032425d931d31d4f138dea0819ca7b3c",
+            "passphraseCodePoints": [
+                117,
+                110,
+                117,
+                115,
+                101,
+                100
+            ],
+            "objects": [
+                {
+                    "label": "bound-photo",
+                    "objectId": "011e5bb3e97c3cbcba7eaf747bf049e6",
+                    "kind": "PHOTO",
+                    "displayName": "bound.jpg",
+                    "size": 1010,
+                    "sha256": "c80615cfac686640e07aa64a7364bfc6351d3718416824aaf838099566477775",
+                    "chunkSize": 4096,
+                    "hasPreview": false,
+                    "plaintext": "bound-photo.bin",
+                    "parts": [
+                        "ptg_011e5bb3e97c3cbcba7eaf747bf049e6_0_ac773611848ad8f8.ptg"
+                    ]
+                }
+            ]
+        }
+    ]
+}

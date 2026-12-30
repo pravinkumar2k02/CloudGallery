@@ -3,6 +3,7 @@
     <string name="app_name">Cloud Gallery</string>
     <string name="channel_progress">Backup, restore and face grouping progress</string>
     <string name="channel_attention">Backup needs attention</string>
+    <string name="channel_updates">New app versions</string>
     <string name="notification_backup_title">Encrypted backup</string>
     <string name="notification_restore_title">Restoring from backup</string>
     <string name="notification_sync_title">Loading your backup</string>
@@ -12,6 +13,8 @@
     <string name="notification_faces_progress">%1$d of %2$d photos</string>
     <string name="notification_progress">Backed up: %1$d · In queue: %2$d</string>
     <string name="notification_attention_title">Backup needs attention</string>
+    <string name="notification_update_title">Cloud Gallery update available</string>
+    <string name="notification_update_text">Version %1$s is ready. Open Settings, then App updates, to install it.</string>
     <string name="action_pause">Pause</string>
     <string name="action_cancel">Stop this run</string>
     <string name="action_cancel_scan">Cancel scan</string>

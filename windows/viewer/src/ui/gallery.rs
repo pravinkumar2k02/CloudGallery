@@ -1,0 +1,374 @@
+//! The thumbnail grid.
+
+use super::style;
+use crate::{
+    app::{App, ThumbSlot},
+    library::{Item, Library},
+    util,
+};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
+use ptg_core::MediaKind;
+use std::{collections::HashSet, sync::Arc};
+
+const GAP: f32 = 6.0;
+const HEADER_HEIGHT: f32 = 44.0;
+
+/// Which items are shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Filter {
+    #[default]
+    All,
+    Photos,
+    Videos,
+    Favorites,
+    /// An album, by id.
+    Album(String),
+    /// A named person.
+    Person(String),
+}
+
+enum Row {
+    Header { y: f32, label: String },
+    Cells { y: f32, start: usize, end: usize },
+}
+
+/// Grid state.
+#[derive(Default)]
+pub struct Gallery {
+    pub filter: Filter,
+    pub search: String,
+    /// What the grid shows, in order; the viewer steps through this list.
+    pub visible: Vec<Arc<Item>>,
+    built_for: Option<(Filter, String, bool, usize)>,
+    rows: Vec<Row>,
+    rows_for: Option<(usize, u32, u32)>,
+    total_height: f32,
+    cell: f32,
+    cols: usize,
+    /// Scroll so that this index is on screen on the next frame.
+    pub reveal: Option<usize>,
+}
+
+impl Gallery {
+    /// Recomputes the visible list when the filter, search, sort order or library changed.
+    pub fn refresh(&mut self, library: &Arc<Library>, oldest_first: bool) {
+        let key = (self.filter.clone(), self.search.clone(), oldest_first, Arc::as_ptr(library) as usize);
+        if self.built_for.as_ref() == Some(&key) {
+            return;
+        }
+        let members: Option<HashSet<&str>> = match &self.filter {
+            Filter::Album(id) => library.albums.iter().find(|a| &a.id == id).map(|a| a.object_ids.iter().map(String::as_str).collect()),
+            Filter::Person(name) => {
+                library.people.iter().find(|p| &p.name == name).map(|p| p.object_ids.iter().map(String::as_str).collect())
+            }
+            _ => None,
+        };
+        let needle = self.search.trim().to_lowercase();
+        let mut visible: Vec<Arc<Item>> = library
+            .items
+            .iter()
+            .filter(|item| match &self.filter {
+                Filter::All => true,
+                Filter::Photos => item.kind() == MediaKind::Photo,
+                Filter::Videos => item.kind() == MediaKind::Video,
+                Filter::Favorites => item.object.metadata.favorite,
+                Filter::Album(_) | Filter::Person(_) => members.as_ref().is_some_and(|m| m.contains(item.id.as_str())),
+            })
+            .filter(|item| {
+                needle.is_empty()
+                    || item.name().to_lowercase().contains(&needle)
+                    || item.object.metadata.album_name.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        if oldest_first {
+            visible.reverse();
+        }
+        self.visible = visible;
+        self.built_for = Some(key);
+        self.rows_for = None;
+    }
+
+    fn layout(&mut self, width: f32, target: f32) {
+        let key = (self.visible.len(), width.to_bits(), target.to_bits());
+        if self.rows_for == Some(key) {
+            return;
+        }
+        let cols = (((width + GAP) / (target + GAP)).floor() as usize).max(1);
+        let cell = (width - GAP * (cols as f32 - 1.0)) / cols as f32;
+        self.rows.clear();
+        let mut y = 0.0;
+        let mut index = 0;
+        let mut label = String::new();
+        while index < self.visible.len() {
+            let heading = util::month_heading(self.visible[index].taken_ms());
+            if heading != label {
+                label = heading.clone();
+                self.rows.push(Row::Header { y, label: heading });
+                y += HEADER_HEIGHT;
+            }
+            let mut end = index;
+            while end < self.visible.len() && end - index < cols && util::month_heading(self.visible[end].taken_ms()) == label {
+                end += 1;
+            }
+            self.rows.push(Row::Cells { y, start: index, end });
+            y += cell + GAP;
+            index = end;
+        }
+        self.total_height = y;
+        self.cell = cell;
+        self.cols = cols;
+        self.rows_for = Some(key);
+    }
+}
+
+enum Action {
+    Refresh,
+    Lock,
+    Settings,
+    DeepScan,
+}
+
+pub fn draw(app: &mut App, ui: &mut egui::Ui) {
+    let Some(library) = app.library.clone() else { return };
+    let oldest_first = app.settings.oldest_first;
+    app.gallery.refresh(&library, oldest_first);
+    let mut action = None;
+    top_bar(app, ui, &library, &mut action);
+    status_bar(app, ui, &library, &mut action);
+    egui::CentralPanel::default().show(ui, |ui| grid(app, ui));
+    match action {
+        Some(Action::Refresh) => app.begin_scan(false),
+        Some(Action::Lock) => app.lock(),
+        Some(Action::Settings) => app.show_settings = true,
+        Some(Action::DeepScan) => app.begin_scan(true),
+        None => {}
+    }
+}
+
+fn filter_chip(ui: &mut egui::Ui, filter: &mut Filter, value: Filter, label: &str) {
+    let selected = *filter == value;
+    let text = RichText::new(label).color(if selected { Color32::WHITE } else { style::DIM });
+    if ui.add(egui::Button::new(text).fill(if selected { style::ACCENT.gamma_multiply(0.7) } else { Color32::TRANSPARENT })).clicked() {
+        *filter = value;
+    }
+}
+
+fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
+    egui::Panel::top("gallery-top").frame(egui::Frame::new().fill(style::PANEL).inner_margin(egui::Margin::symmetric(14, 8))).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("☁ Cloud Gallery").strong().size(17.0));
+            ui.add_space(10.0);
+            let g = &mut app.gallery;
+            filter_chip(ui, &mut g.filter, Filter::All, "All");
+            filter_chip(ui, &mut g.filter, Filter::Photos, "Photos");
+            filter_chip(ui, &mut g.filter, Filter::Videos, "Videos");
+            filter_chip(ui, &mut g.filter, Filter::Favorites, "♥ Favorites");
+            if !library.albums.is_empty() {
+                let current = match &g.filter {
+                    Filter::Album(id) => library.albums.iter().find(|a| &a.id == id).map(|a| a.name.clone()),
+                    _ => None,
+                };
+                let title = current.clone().unwrap_or_else(|| "Albums".into());
+                ui.menu_button(RichText::new(format!("{title} ▾")).color(if current.is_some() { Color32::WHITE } else { style::DIM }), |ui| {
+                    for album in &library.albums {
+                        if ui.button(format!("{}  ({})", album.name, album.object_ids.len())).clicked() {
+                            g.filter = Filter::Album(album.id.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            if !library.people.is_empty() {
+                let current = match &g.filter {
+                    Filter::Person(name) => Some(name.clone()),
+                    _ => None,
+                };
+                let title = current.clone().unwrap_or_else(|| "People".into());
+                ui.menu_button(RichText::new(format!("{title} ▾")).color(if current.is_some() { Color32::WHITE } else { style::DIM }), |ui| {
+                    for person in &library.people {
+                        if ui.button(format!("{}  ({})", person.name, person.object_ids.len())).clicked() {
+                            g.filter = Filter::Person(person.name.clone());
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.add(egui::TextEdit::singleline(&mut g.search).hint_text("Search names and albums").desired_width(200.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("⚙").on_hover_text("Settings").clicked() {
+                    *action = Some(Action::Settings);
+                }
+                if ui.button("🔒").on_hover_text("Lock and forget the key").clicked() {
+                    *action = Some(Action::Lock);
+                }
+                if ui.button("⟳").on_hover_text("Check for new uploads").clicked() {
+                    *action = Some(Action::Refresh);
+                }
+                let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
+                if ui.button(order).clicked() {
+                    app.settings.oldest_first = !app.settings.oldest_first;
+                    app.save_settings();
+                }
+                ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
+            });
+        });
+    });
+}
+
+fn status_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
+    egui::Panel::bottom("gallery-status").frame(egui::Frame::new().fill(style::PANEL).inner_margin(egui::Margin::symmetric(14, 5))).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            let shown = app.gallery.visible.len();
+            let total = library.items.len();
+            let mut text = if shown == total { format!("{total} items") } else { format!("{shown} of {total} items") };
+            text.push_str(&format!("  ·  catalog #{}", library.catalog_sequence));
+            if let Some(title) = &app.settings.chat_title {
+                text.push_str(&format!("  ·  {title}"));
+            }
+            ui.label(RichText::new(text).small().color(style::DIM));
+            if library.unlisted > 0 {
+                ui.label(
+                    RichText::new(format!("{} newer upload(s) not yet in the catalog are included", library.unlisted))
+                        .small()
+                        .color(style::GOOD),
+                );
+            }
+            if library.missing > 0 {
+                ui.label(RichText::new(format!("{} item(s) could not be found", library.missing)).small().color(style::ERROR));
+                if matches!(app.source, Some(crate::source::Source::Telegram { .. })) && ui.small_button("Search the whole chat").clicked() {
+                    *action = Some(Action::DeepScan);
+                }
+            }
+        });
+    });
+}
+
+fn grid(app: &mut App, ui: &mut egui::Ui) {
+    if app.gallery.visible.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.label(RichText::new("Nothing matches").size(18.0).color(style::DIM));
+        });
+        return;
+    }
+    let target = app.settings.thumb_size;
+    let width = ui.available_width() - 14.0;
+    app.gallery.layout(width, target);
+
+    let visible = std::mem::take(&mut app.gallery.visible);
+    let rows = std::mem::take(&mut app.gallery.rows);
+    let (cell, total_height) = (app.gallery.cell, app.gallery.total_height);
+    let reveal = app.gallery.reveal.take().and_then(|i| app.gallery.y_of_rows(&rows, i));
+
+    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(y) = reveal {
+        scroll = scroll.vertical_scroll_offset((y - 60.0).max(0.0));
+    }
+    let mut wanted: Vec<Arc<Item>> = Vec::new();
+    let mut opened = None;
+    scroll.show_viewport(ui, |ui, viewport| {
+        ui.set_height(total_height);
+        let origin = ui.min_rect().min;
+        let painter = ui.painter().clone();
+        for row in &rows {
+            match row {
+                Row::Header { y, label } => {
+                    if *y + HEADER_HEIGHT < viewport.min.y || *y > viewport.max.y {
+                        continue;
+                    }
+                    painter.text(
+                        origin + vec2(4.0, *y + HEADER_HEIGHT - 12.0),
+                        Align2::LEFT_BOTTOM,
+                        label,
+                        FontId::proportional(17.0),
+                        Color32::from_rgb(0xe3, 0xe7, 0xee),
+                    );
+                }
+                Row::Cells { y, start, end } => {
+                    if *y + cell < viewport.min.y - cell || *y > viewport.max.y + cell {
+                        continue;
+                    }
+                    for (column, index) in (*start..*end).enumerate() {
+                        let rect = Rect::from_min_size(origin + vec2(column as f32 * (cell + GAP), *y), vec2(cell, cell));
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        let item = &visible[index];
+                        let response = ui.interact(rect, ui.scope_id().with(("cell", &item.id)), Sense::click());
+                        paint_cell(ui, &painter, app, item, rect, response.hovered());
+                        if !app.thumbs.contains_key(&item.id) {
+                            wanted.push(Arc::clone(item));
+                        }
+                        if response.clicked() {
+                            opened = Some(index);
+                        }
+                        response.on_hover_text(format!("{}\n{}", item.name(), util::full_date(item.taken_ms())));
+                    }
+                }
+            }
+        }
+    });
+    app.gallery.visible = visible;
+    app.gallery.rows = rows;
+    app.request_thumbs(&wanted);
+    if let Some(index) = opened {
+        app.open_viewer(ui.ctx(), index);
+    }
+}
+
+fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<Item>, rect: Rect, hovered: bool) {
+    let rounding = 8;
+    painter.rect_filled(rect, rounding, style::CARD);
+    let frame = app.frame;
+    match app.thumbs.get_mut(&item.id) {
+        Some(ThumbSlot::Ready { texture, last_used }) => {
+            *last_used = frame;
+            let [w, h] = texture.resolution();
+            let (w, h) = (w as f32, h as f32);
+            let uv = if w > h {
+                let inset = (1.0 - h / w) / 2.0;
+                Rect::from_min_max(pos2(inset, 0.0), pos2(1.0 - inset, 1.0))
+            } else {
+                let inset = (1.0 - w / h) / 2.0;
+                Rect::from_min_max(pos2(0.0, inset), pos2(1.0, 1.0 - inset))
+            };
+            egui::Image::new((texture.id(), vec2(w, h))).uv(uv).corner_radius(rounding).paint_at(ui, rect);
+        }
+        Some(ThumbSlot::Missing) => {
+            painter.text(rect.center(), Align2::CENTER_CENTER, "🖼", FontId::proportional(rect.width() * 0.3), style::DIM.gamma_multiply(0.5));
+        }
+        Some(ThumbSlot::Loading) | None => {}
+    }
+    if hovered {
+        painter.rect_stroke(rect, rounding, Stroke::new(2.0, style::ACCENT), egui::StrokeKind::Inside);
+    }
+    if item.kind() == MediaKind::Video {
+        let label = if item.object.metadata.duration_ms > 0 {
+            format!("▶ {}", util::clock(item.object.metadata.duration_ms as f64 / 1000.0))
+        } else {
+            "▶".to_owned()
+        };
+        let galley = painter.layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE);
+        let pill = Rect::from_min_size(rect.left_bottom() + vec2(6.0, -galley.size().y - 12.0), galley.size() + vec2(10.0, 6.0));
+        painter.rect_filled(pill, 10, Color32::from_black_alpha(160));
+        painter.galley(pill.min + vec2(5.0, 3.0), galley, Color32::WHITE);
+    }
+    if item.object.metadata.favorite {
+        painter.text(rect.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, "♥", FontId::proportional(16.0), style::FAVORITE);
+    }
+    if !item.listed {
+        let galley = painter.layout_no_wrap("NEW".into(), FontId::proportional(10.5), Color32::BLACK);
+        let pill = Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), galley.size() + vec2(8.0, 4.0));
+        painter.rect_filled(pill, 8, style::GOOD);
+        painter.galley(pill.min + vec2(4.0, 2.0), galley, Color32::BLACK);
+    }
+}
+
+impl Gallery {
+    fn y_of_rows(&self, rows: &[Row], index: usize) -> Option<f32> {
+        rows.iter().find_map(|row| match row {
+            Row::Cells { y, start, end } if (*start..*end).contains(&index) => Some(*y),
+            _ => None,
+        })
+    }
+}

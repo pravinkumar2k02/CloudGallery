@@ -5,6 +5,8 @@ import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import app.ptgallery.backup.work.BackupNotifications
+import app.ptgallery.update.UpdateNotifications
+import app.ptgallery.update.UpdateScheduler
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
@@ -18,6 +20,8 @@ class PtgApplication : Application(), Configuration.Provider, ImageLoaderFactory
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var coordinator: AppCoordinator
     @Inject lateinit var notifications: BackupNotifications
+    @Inject lateinit var updateNotifications: UpdateNotifications
+    @Inject lateinit var updateScheduler: UpdateScheduler
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).setMinimumLoggingLevel(Log.ERROR).build()
@@ -25,7 +29,9 @@ class PtgApplication : Application(), Configuration.Provider, ImageLoaderFactory
     override fun onCreate() {
         super.onCreate()
         notifications.createChannels()
+        updateNotifications.createChannel()
         coordinator.start()
+        updateScheduler.start()
     }
 
     /** Thumbnails and decrypted previews are cached in memory only, never written to disk. */
