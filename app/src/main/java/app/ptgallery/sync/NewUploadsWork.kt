@@ -53,7 +53,7 @@ class NewUploadsLook @Inject constructor(
     }
 }
 
-/** The look while the app is closed, every few hours. Only runs where closed-app backup is allowed. */
+/** The look while the app is closed, about once an hour. Only runs where closed-app backup is allowed. */
 @HiltWorker
 class NewUploadsWorker @AssistedInject constructor(
     @Assisted context: Context,
@@ -67,7 +67,7 @@ class NewUploadsWorker @AssistedInject constructor(
     }
 }
 
-/** Keeps the look going: while the app is on screen, and (if allowed) every few hours while it is closed. */
+/** Keeps the look going: every few seconds while the app is on screen, and (if allowed) hourly while it is closed. */
 @Singleton
 class NewUploadsScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -77,7 +77,8 @@ class NewUploadsScheduler @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
-        // On screen: a look a moment after the app opens, then every few minutes while it stays open.
+        // On screen: a look a moment after the app opens, then every few seconds while it stays open.
+        // A look with nothing new costs one page of the chat, so this is cheap.
         scope.launch {
             settings.settings.map { it.looksWhileOpen }.distinctUntilChanged()
                 .combine(visibility.visible) { on, visible -> on && visible }
@@ -97,7 +98,8 @@ class NewUploadsScheduler @Inject constructor(
                 val work = WorkManager.getInstance(context)
                 if (wanted) {
                     work.enqueueUniquePeriodicWork(
-                        NAME, ExistingPeriodicWorkPolicy.KEEP,
+                        // UPDATE: phones that already have the older, slower schedule move to this one.
+                        NAME, ExistingPeriodicWorkPolicy.UPDATE,
                         PeriodicWorkRequestBuilder<NewUploadsWorker>(CLOSED_HOURS, TimeUnit.HOURS)
                             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                             .build(),
@@ -111,13 +113,16 @@ class NewUploadsScheduler @Inject constructor(
 
     companion object {
         private const val NAME = "new-uploads"
-        private const val CLOSED_HOURS = 6L
+        private const val CLOSED_HOURS = 1L
 
         /** Let the screen settle before the first look after the app opens. */
         const val OPEN_DELAY_MS = 3_000L
 
-        /** The finder itself pauses at least three minutes between looks; this is how often it is asked. */
-        const val WHILE_OPEN_MS = 4 * 60 * 1000L
+        /**
+         * How often the open app asks for a look, so a file sent from the PC shows up within about
+         * this long (the PC window looks every 20 seconds too). Not shorter than the finder's own gap.
+         */
+        const val WHILE_OPEN_MS = 15_000L
     }
 }
 

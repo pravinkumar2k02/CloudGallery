@@ -14,6 +14,7 @@ import app.ptgallery.data.telegram.FakeTelegramGateway
 import app.ptgallery.restore.RemoteCatalogService
 import app.ptgallery.data.db.TombstoneEntity
 import app.ptgallery.sync.NewUploadsFinder
+import app.ptgallery.sync.NewUploadsScheduler
 import app.ptgallery.sync.UploadsCheck
 import app.ptgallery.sync.UploadsSkipped
 import app.ptgallery.testing.FakeMediaSource
@@ -293,6 +294,17 @@ class NewUploadsTest {
         arrive("three-new")
         app.now.addAndGet(NewUploadsFinder.MINIMUM_GAP_MS + 1_000)
         assertEquals(UploadsCheck.Looked(1, 0), finder.check())
+    }
+
+    @Test fun `a file sent from the PC is listed within the time the open app waits between looks`() = runBlocking {
+        val finder = finder(gapMs = NewUploadsFinder.MINIMUM_GAP_MS)
+        assertEquals(UploadsCheck.Looked(0, 0), finder.check())
+        arrive("two-new")
+        // The open app asks again after WHILE_OPEN_MS; the finder's own gap must not swallow that look.
+        app.now.addAndGet(NewUploadsScheduler.WHILE_OPEN_MS)
+        assertEquals(UploadsCheck.Looked(1, 0), finder.check())
+        assertTrue("a PC upload should show within half a minute", NewUploadsScheduler.WHILE_OPEN_MS <= 30_000)
+        assertTrue(NewUploadsScheduler.WHILE_OPEN_MS >= NewUploadsFinder.MINIMUM_GAP_MS)
     }
 
     @Test fun `a refusal from Telegram stops the look, and the next one waits and then carries on`() = runBlocking {

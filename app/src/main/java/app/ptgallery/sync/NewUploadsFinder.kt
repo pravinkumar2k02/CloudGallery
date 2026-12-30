@@ -202,8 +202,8 @@ class NewUploadsFinder(
         now - documents.values.maxOf { it.dateSeconds } * 1000L > ABANDONED_AFTER_MS
 
     companion object {
-        /** The least time between two looks, unless the user asks. */
-        const val MINIMUM_GAP_MS = 3 * 60 * 1000L
+        /** The least time between two looks, unless the user asks: it only stops two callers from looking at once. */
+        const val MINIMUM_GAP_MS = 10_000L
 
         /** An object whose newest part is older than this and still lacks parts is given up on. */
         const val ABANDONED_AFTER_MS = 24 * 60 * 60 * 1000L

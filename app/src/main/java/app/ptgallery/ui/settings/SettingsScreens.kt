@@ -265,7 +265,7 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
             { on -> viewModel.update { it.copy(findNewUploads = on) } },
             Modifier.testTag("find-new-uploads"),
             description = "Files you upload with the Windows program are listed here by themselves, while the app is " +
-                "open and, if backup may run while the app is closed, every few hours. Uses the network the " +
+                "open (within seconds) and, if backup may run while the app is closed, about once an hour. Uses the network the " +
                 "backup is allowed to use. Off means they appear only after Restore \u2192 Recovery scan",
         )
 
