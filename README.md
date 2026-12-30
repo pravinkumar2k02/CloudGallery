@@ -84,10 +84,11 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   any point, resume it later, or start again. It never marks an unchecked item as missing.
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
 * **Files added from the PC** are listed by themselves. The Windows viewer's upload sends encrypted
-  parts only, no index. While the app is open (and, if backup may run with the app closed, every
-  six hours) the phone reads the chat messages newer than its last look, opens one part of each
-  file it doesn't know with its own key, adds those whose parts are all there, and puts them into
-  the next index it publishes. A file whose parts are still arriving is waited for; another
+  parts only, no index. While the app is open (a look every 15 seconds, so a new file shows up
+  within about half a minute) and, if backup may run with the app closed, once an hour, the phone
+  reads the chat messages newer than its last look, opens one part of each file it doesn't know
+  with its own key, adds those whose parts are all there, and puts them into the next index it
+  publishes. A file whose parts are still arriving is waited for; another
   backup's files, deleted files and damaged ones are left alone. The switch is *Find files added
   from the PC* under *Network, battery and storage → Automatic backup* (on by default); with it
   off, *Recovery scan* still finds them.
@@ -404,17 +405,23 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-**1.10.0 (built and signed, not yet published):** the Windows viewer gained multi-select saving,
+**1.10.0 (published as v1.10.0):** the Windows viewer gained multi-select saving,
 uploading pictures and videos from the PC, a month bubble on its fast-scroll handle, waiting out
 Telegram's "wait N seconds" limit instead of stopping with an error, and a more interactive
 toolbar (Upload menu, Select count, Settings, thumbnail size with Ctrl + mouse wheel); the phone
-app gained *Find files added from the PC*. The Rust workspace's 105 tests pass (`ptg-core` 33,
-`ptg-telegram` 15, viewer 57; one more `ptg-core` test is `#[ignore]`d because it regenerates
+app gained *Find files added from the PC*. After that release the Windows viewer was changed again
+(a finished upload shows a short popup instead of a window in the middle of the screen, unless
+something failed; thumbnails load up to 16 at a time from Telegram, with the next two screens
+fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt),
+and the phone app now looks for PC uploads every 15 seconds while open (it was every 4 minutes
+with a 3 minute minimum) and once an hour while closed (it was every 6 hours); that phone change
+is in the source and needs a new APK. The Rust workspace's 110 tests pass (`ptg-core` 33,
+`ptg-telegram` 15, viewer 62; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 243 JVM tests
-(374 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (11 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
+(375 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
 the Windows program's own writer produced (the checked-in fixtures) are listed and match their
 recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
-for a flood wait or a lost connection and carries on, and another backup's files are left alone);
+for a flood wait or a lost connection and carries on, another backup's files are left alone, and a file sent from the PC is listed by the time the open app looks again);
 `assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
 `apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
 `6672edf4`; versionCode 13), and release lint has no errors (two warnings in files this change did
@@ -425,8 +432,11 @@ check them byte for byte); uploading pictures and a video to a *folder* showed t
 gallery, skipped a duplicate, and Cancel, and closing the window mid-upload, both left the folder
 exactly as it was; the toolbar was checked by screenshot at a wide, the default and a narrow
 window (labels, the Upload menu, the Select count, the upload progress on its button, the size
-buttons, Ctrl + mouse wheel zoom, Ctrl+, for Settings). **Not done:** uploading to a real Telegram
-chat, and the wait for Telegram's limit against the real service (the retry rules are unit
+buttons, Ctrl + mouse wheel zoom, Ctrl+, for Settings); uploading two pictures to a folder showed one
+"Upload successful" popup, no window and no second "new items" popup, and the pictures in the grid.
+**Not done:** uploading to a real Telegram
+chat, how fast thumbnails now load from the real Telegram (the scheduling rules are unit tested, the
+speed was not measured against the service), and the wait for Telegram's limit against the real service (the retry rules are unit
 tested, and the loading screen's wait note was not seen with a real limit), and the phone
 listing PC uploads on a real phone (the tests use a fake Telegram; the parts come from the
 phone's own code or from the Windows writer's fixtures, not from a real upload through Telegram).
