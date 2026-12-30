@@ -11,6 +11,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let mut sign_out = false;
     let mut change_source = false;
+    let mut reload = false;
     let mut clear_cache = false;
     let mut retry_thumbs = false;
     let mut forget_key = false;
@@ -28,6 +29,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
             }
         }
         ui.horizontal(|ui| {
+            if ui.button("Reload the backup").on_hover_text("Reads the whole index again, which also applies edits and deletions made on the phone").clicked() {
+                reload = true;
+            }
             if ui.button("Choose another source…").clicked() {
                 change_source = true;
             }
@@ -83,12 +87,15 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     if clear_cache {
         match app.data.clear_cache() {
             Ok(()) => {
-                app.thumbs.clear();
-                app.thumbs_in_flight = 0;
+                app.reset_thumbs();
                 app.toast("Cached thumbnails deleted", false);
             }
             Err(error) => app.toast(format!("Could not delete the cache: {error}"), true),
         }
+    }
+    if reload {
+        app.show_settings = false;
+        app.begin_scan(false);
     }
     if change_source {
         app.show_settings = false;

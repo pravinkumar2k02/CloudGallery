@@ -1,10 +1,11 @@
 //! What a gallery card gets for its thumbnail, on the vault the Kotlin code wrote for the interop tests.
 //!
-//! A card with no picture must say why: the backup holds no preview for the item (final), or the
-//! file could not be read (worth trying again).
+//! A card with no picture must say why. With no stored preview the app makes one from the file
+//! itself; if that cannot be done the answer is final, and if the file could not be read at all
+//! it is worth trying again.
 
 use cloudgallery_app::{
-    jobs::{Event, Jobs, ThumbOutcome, load_thumbnail},
+    jobs::{Event, Jobs, ThumbOutcome, generate_thumbnail, load_thumbnail, photo_thumbnail},
     library::{Item, catalogs, load_library, read_catalog_header},
     source::Source,
 };
@@ -61,8 +62,21 @@ fn open(folder: &Path) -> Opened {
 fn outcome_of(opened: &Opened, item: &Arc<Item>) -> ThumbOutcome {
     load_thumbnail(&opened.jobs, &opened.source, item, &opened.library.vault, None);
     match opened.rx.recv().unwrap() {
-        Event::Thumb { id, outcome } => {
+        Event::Thumb { id, outcome, generated } => {
             assert_eq!(id, item.id);
+            assert!(!generated, "reading a stored preview is not generating one");
+            outcome
+        }
+        _ => panic!("expected a thumbnail event"),
+    }
+}
+
+fn generated_outcome_of(opened: &Opened, item: &Arc<Item>) -> ThumbOutcome {
+    generate_thumbnail(&opened.jobs, &opened.source, item, &opened.library.vault, None);
+    match opened.rx.recv().unwrap() {
+        Event::Thumb { id, outcome, generated } => {
+            assert_eq!(id, item.id);
+            assert!(generated);
             outcome
         }
         _ => panic!("expected a thumbnail event"),
@@ -70,7 +84,7 @@ fn outcome_of(opened: &Opened, item: &Arc<Item>) -> ThumbOutcome {
 }
 
 #[test]
-fn a_preview_gives_a_picture_and_its_absence_gives_a_final_answer() {
+fn a_stored_preview_gives_a_picture_and_its_absence_leads_to_making_one() {
     let opened = open(&fixtures().join("main"));
     assert!(!opened.library.items.is_empty());
     let (mut with, mut without) = (0, 0);
@@ -84,11 +98,19 @@ fn a_preview_gives_a_picture_and_its_absence_gives_a_final_answer() {
                 assert!(w > 0 && h > 0);
                 with += 1;
             }
-            ThumbOutcome::Final(reason) => {
-                assert!(!expected, "{} has a preview but got: {reason}", item.name());
-                assert!(reason.contains("no preview"), "the reason says why: {reason}");
+            ThumbOutcome::Generate => {
+                assert!(!expected, "{} has a preview but the app wants to make one", item.name());
+                // The fixtures' bytes are not real pictures or videos, so making one fails for good,
+                // and says so (it is not a read error, which would be retried).
+                match generated_outcome_of(&opened, &item) {
+                    ThumbOutcome::Final(reason) => assert!(!reason.is_empty()),
+                    ThumbOutcome::Ready(_) => panic!("{}: fixture bytes cannot make a picture", item.name()),
+                    ThumbOutcome::Retry(reason) => panic!("{}: a readable file must not ask for a retry ({reason})", item.name()),
+                    ThumbOutcome::Generate => panic!("generating cannot ask to generate"),
+                }
                 without += 1;
             }
+            ThumbOutcome::Final(reason) => panic!("{}: {reason}", item.name()),
             ThumbOutcome::Retry(reason) => panic!("{}: a readable file must not ask for a retry ({reason})", item.name()),
         }
     }
@@ -116,6 +138,28 @@ fn an_unreadable_file_asks_for_another_try_instead_of_giving_up() {
         ThumbOutcome::Retry(reason) => assert!(!reason.is_empty()),
         ThumbOutcome::Ready(_) => panic!("the file is gone, yet a picture came back"),
         ThumbOutcome::Final(reason) => panic!("a read failure must not be final: {reason}"),
+        ThumbOutcome::Generate => panic!("an unreadable file has no verdict about previews"),
     }
     let _ = std::fs::remove_dir_all(work);
+}
+
+#[test]
+fn a_photo_becomes_a_small_picture_and_a_non_picture_is_a_final_no() {
+    use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
+    let mut pixels = Vec::new();
+    for y in 0..600u32 {
+        for x in 0..800u32 {
+            pixels.extend_from_slice(&[(x / 4) as u8, (y / 3) as u8, 128]);
+        }
+    }
+    let mut jpeg = Vec::new();
+    JpegEncoder::new(&mut jpeg).write_image(&pixels, 800, 600, image::ExtendedColorType::Rgb8).unwrap();
+
+    let thumbnail = photo_thumbnail(&jpeg).expect("a thumbnail from a photo");
+    assert!(thumbnail.len() < 20 * 1024, "small enough to cache by the thousand ({} bytes)", thumbnail.len());
+    let back = image::load_from_memory(&thumbnail).unwrap();
+    assert_eq!((back.width(), back.height()), (256, 192), "aspect ratio kept");
+
+    let refusal = photo_thumbnail(b"this is not a picture").expect_err("not a picture");
+    assert!(refusal.contains("Save copy"), "tells what to do instead: {refusal}");
 }

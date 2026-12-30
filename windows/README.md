@@ -42,6 +42,13 @@ installer.
 Pictures newer than the phone's last index are found too: an upload that the latest catalog
 doesn't list yet is discovered from the file itself and marked **NEW**.
 
+**New uploads appear by themselves.** While the gallery is open, the program looks for uploads
+the phone made meanwhile every 20 seconds (one small request to Telegram when nothing is new)
+and adds them without reloading; the **⟳** button looks right now. This is polling, not an
+instant push, so allow up to about 20 seconds after the phone finishes an upload. Edits and
+deletions made on the phone only show after *Settings → Reload the backup*, because they live in
+the phone's index; the program tells you when the phone has written a newer one.
+
 ### What it shows and what it doesn't
 
 * JPEG, PNG, GIF, WebP and BMP are shown. **HEIC/HEIF and RAW photos can't be displayed**; they
@@ -50,11 +57,17 @@ doesn't list yet is discovered from the file itself and marked **NEW**.
   free *HEVC Video Extensions* from the Microsoft Store. If a video can't be played the viewer
   says so and still offers *Save copy…*.
 * The pictures on the gallery cards are the small previews the phone stored inside each backed-up
-  file. The phone makes them on a best-effort basis, so an item can have none (a video whose
-  frame it couldn't grab, say); its card then shows a picture symbol, and pointing at it says
-  why. Opening the item still works. A preview that couldn't be *read* (Telegram busy, a
-  dropped connection) shows a circling arrow and is tried again a few times by itself;
-  *Settings → Retry missing thumbnails* tries every failed card again.
+  file. Uploads from older versions of the phone app, or ones the phone could not make a preview
+  for, have none; the program then **makes one itself** the first time the card is shown: from
+  the photo (it downloads and shrinks it) or from a frame of the video, taken about a second in
+  with Windows' own video engine and no sound. Up to three are made at a time and each is kept
+  in the encrypted thumbnail cache, so it is made only once. This costs a download per item the
+  first time (a whole photo, or the start and end of a video), so a big old backup fills in
+  gradually as you scroll. If it can't be done (a HEIC photo, an HEVC video without Windows'
+  extension) the card shows a picture symbol and pointing at it says why; *Save copy…* still
+  works. A preview that couldn't be *read* (Telegram busy, a dropped connection) shows a circling
+  arrow and is tried again a few times by itself; *Settings → Retry missing thumbnails* tries
+  every failed card again.
 * Face groups appear as *People* if the phone included them in its index (the phone setting
   *Include person names in the encrypted index*).
 

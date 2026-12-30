@@ -4,7 +4,8 @@
 use crate::{
     error::{AppError, Res},
     images,
-    library::{Item, Library, Stage},
+    library::{Item, Library, LiveUpdate, Stage},
+    video,
     source::{FileEntry, Purpose, Source, read_prefix},
     thumbs::ThumbCache,
 };
@@ -51,6 +52,15 @@ pub enum Event {
         id: String,
         /// What came of it.
         outcome: ThumbOutcome,
+        /// True when this came from making a picture (not from reading a stored one).
+        generated: bool,
+    },
+    /// A look for new uploads finished.
+    Live {
+        /// The library it was started for (as a pointer value); stale answers are dropped.
+        base: usize,
+        /// What it found.
+        result: Res<LiveUpdate>,
     },
     /// A full picture is decoded.
     Picture {
@@ -127,6 +137,8 @@ pub enum ThumbOutcome {
     Final(String),
     /// It could not be read this time; worth another try.
     Retry(String),
+    /// The backup holds no preview, so one has to be made from the picture or video itself.
+    Generate,
 }
 
 /// Reads the embedded preview from the first bytes of the first part: `None` if the file has none.
@@ -147,6 +159,12 @@ fn decode_preview(jpeg: &[u8]) -> ThumbOutcome {
 /// Loads the thumbnail of `item`, from the disk cache or from the first bytes of its first part.
 pub fn load_thumbnail(jobs: &Jobs, source: &Source, item: &Arc<Item>, vault: &VaultKey, cache: Option<&Arc<ThumbCache>>) {
     let id = item.id.clone();
+    // Test switch (debug builds only): behave as if the backup stored no previews at all.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("CLOUDGALLERY_TEST_NO_PREVIEWS").is_some() {
+        jobs.send(Event::Thumb { id, outcome: ThumbOutcome::Generate, generated: false });
+        return;
+    }
     let outcome = match cache.and_then(|c| c.get(&id)) {
         Some(jpeg) => decode_preview(&jpeg),
         None => match read_preview(jobs, source, item, vault) {
@@ -156,11 +174,62 @@ pub fn load_thumbnail(jobs: &Jobs, source: &Source, item: &Arc<Item>, vault: &Va
                 }
                 decode_preview(&jpeg)
             }
-            Ok(None) => ThumbOutcome::Final("The backup holds no preview picture for this item (the phone may not have been able to make one). Open it to see it.".into()),
+            Ok(None) => ThumbOutcome::Generate,
             Err(error) => ThumbOutcome::Retry(error.to_string()),
         },
     };
-    jobs.send(Event::Thumb { id, outcome });
+    jobs.send(Event::Thumb { id, outcome, generated: false });
+}
+
+/// Pictures bigger than this are not downloaded just to make a thumbnail.
+const MAX_PICTURE_FOR_THUMBNAIL: u64 = 120 * 1024 * 1024;
+
+/// A cached-size thumbnail from the bytes of a picture file. `Err` is a final answer.
+pub fn photo_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let (picture, _) = images::decode_full(bytes, images::THUMBNAIL_SIDE * 2)
+        .map_err(|e| format!("This kind of picture cannot be shown here ({e}). Use Save copy… to get the file."))?;
+    images::thumbnail_jpeg(&picture, images::THUMBNAIL_SIDE).map_err(|e| e.to_string())
+}
+
+/// Makes the thumbnail the phone did not, from the picture itself or a frame of the video, and keeps
+/// it in the cache so that it is made only once.
+pub fn generate_thumbnail(jobs: &Jobs, source: &Source, item: &Arc<Item>, vault: &VaultKey, cache: Option<&Arc<ThumbCache>>) {
+    let id = item.id.clone();
+    let outcome = match make_thumbnail(jobs, source, item, vault) {
+        Ok(jpeg) => {
+            if let Some(cache) = cache {
+                cache.put(&id, &jpeg);
+            }
+            decode_preview(&jpeg)
+        }
+        Err(outcome) => outcome,
+    };
+    jobs.send(Event::Thumb { id, outcome, generated: true });
+}
+
+fn make_thumbnail(jobs: &Jobs, source: &Source, item: &Arc<Item>, vault: &VaultKey) -> Result<Vec<u8>, ThumbOutcome> {
+    let unreadable = |error: AppError| ThumbOutcome::Retry(error.to_string());
+    match item.kind() {
+        ptg_core::MediaKind::Photo => {
+            if item.object.plaintext_size > MAX_PICTURE_FOR_THUMBNAIL {
+                return Err(ThumbOutcome::Final("This picture is too large to make a preview from. Open it to see it.".into()));
+            }
+            let reader = open_object(source, item, vault, &jobs.handle()).map_err(unreadable)?;
+            let bytes = reader.read_all().map_err(AppError::from).map_err(unreadable)?;
+            photo_thumbnail(&bytes).map_err(ThumbOutcome::Final)
+        }
+        ptg_core::MediaKind::Video => {
+            let reader = open_object(source, item, vault, &jobs.handle()).map_err(unreadable)?;
+            let frame = match video::first_frame(reader, item.name()) {
+                Ok(frame) => frame,
+                Err(video::FrameError::Unreadable(reason)) => return Err(ThumbOutcome::Retry(reason)),
+                Err(video::FrameError::Unsupported(reason)) => {
+                    return Err(ThumbOutcome::Final(format!("No preview picture could be made from this video. {reason}")));
+                }
+            };
+            images::thumbnail_jpeg(&frame, images::THUMBNAIL_SIDE).map_err(|e| ThumbOutcome::Final(e.to_string()))
+        }
+    }
 }
 
 /// Downloads, verifies and decodes a full picture.

@@ -7,8 +7,11 @@
 use eframe::egui::{self, ColorImage};
 use crate::mp4;
 use ptg_core::object::{FileSource, ObjectReader, ReadAt};
+use std::cell::Cell;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HMODULE, RECT, S_FALSE, S_OK, STG_E_ACCESSDENIED};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
@@ -28,7 +31,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMFByteStreamOnStream, MFSTARTUP_FULL, MFStartup,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, ISequentialStream_Impl, IStream,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, ISequentialStream_Impl, IStream,
     IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END,
     STREAM_SEEK_SET,
 };
@@ -88,6 +91,26 @@ impl RandomRead for FileSource {
 // ---------------------------------------------------------------------------------------------
 // The IStream that feeds the media engine.
 // ---------------------------------------------------------------------------------------------
+
+/// Wraps a source and remembers whether any read failed, to tell a broken connection from a video
+/// Windows cannot decode.
+struct Tracked {
+    inner: Arc<dyn RandomRead>,
+    failed: Arc<AtomicBool>,
+}
+
+impl RandomRead for Tracked {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn read_some(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.inner.read_some(offset, buf);
+        if result.is_err() {
+            self.failed.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+}
 
 #[implement(IStream)]
 struct ReadStream {
@@ -266,12 +289,25 @@ fn describe_error(kind: usize, code: HRESULT) -> String {
 // Direct3D plumbing.
 // ---------------------------------------------------------------------------------------------
 
+/// Makes sure COM is usable on this thread. The UI thread already has it (winit sets it up, and
+/// asking for another mode there is refused harmlessly); worker threads get the multithreaded kind.
+fn ensure_com() {
+    thread_local! {
+        static DONE: Cell<bool> = const { Cell::new(false) };
+    }
+    DONE.with(|done| {
+        if !done.get() {
+            // SAFETY: plain COM initialisation of the calling thread, never undone on purpose.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            done.set(true);
+        }
+    });
+}
+
 fn start_media_foundation() -> Result<(), String> {
     static START: Once = Once::new();
     static RESULT: OnceLock<String> = OnceLock::new();
     START.call_once(|| unsafe {
-        // Winit already initialises COM on the UI thread; this is a no-op there and covers other callers.
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Err(error) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
             let _ = RESULT.set(format!("Media Foundation did not start: {error}"));
         }
@@ -349,6 +385,8 @@ pub struct VideoPlayer {
     volume: f32,
     /// Clockwise degrees applied to every frame so it appears upright.
     rotation: u32,
+    /// Set when reading the file failed at any point.
+    failed: Arc<AtomicBool>,
     _manager: IMFDXGIDeviceManager,
     _stream: IStream,
 }
@@ -361,11 +399,27 @@ impl VideoPlayer {
 
     /// Opens any readable source as a video.
     pub fn from_source(source: Arc<dyn RandomRead>, name: &str, ctx: &egui::Context) -> Result<Self, String> {
+        ensure_com();
         start_media_foundation()?;
-        Self::build(source, name, ctx).map_err(|error| format!("The video player could not start: {error}"))
+        Self::build(source, name, ctx, false).map_err(|error| format!("The video player could not start: {error}"))
     }
 
-    fn build(source: Arc<dyn RandomRead>, name: &str, ctx: &egui::Context) -> windows::core::Result<Self> {
+    /// Opens a video without sound or a window, only to look at its frames.
+    fn probe(source: Arc<dyn RandomRead>, name: &str) -> Result<Self, String> {
+        ensure_com();
+        start_media_foundation()?;
+        Self::build(source, name, &egui::Context::default(), true).map_err(|error| format!("The video engine could not start: {error}"))
+    }
+
+    /// True if reading the file failed at any point (a lost connection, say), as opposed to the
+    /// content being something Windows cannot play.
+    pub fn read_failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
+    }
+
+    fn build(source: Arc<dyn RandomRead>, name: &str, ctx: &egui::Context, silent: bool) -> windows::core::Result<Self> {
+        let failed = Arc::new(AtomicBool::new(false));
+        let source: Arc<dyn RandomRead> = Arc::new(Tracked { inner: source, failed: Arc::clone(&failed) });
         let (device, context) = create_device()?;
         if let Ok(multithread) = device.cast::<ID3D10Multithread>() {
             unsafe {
@@ -392,6 +446,9 @@ impl VideoPlayer {
         let factory: IMFMediaEngineClassFactory = unsafe { CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)? };
         let engine = unsafe { factory.CreateInstance(0, &attributes)? };
         let engine_ex: IMFMediaEngineEx = engine.cast()?;
+        if silent {
+            unsafe { engine.SetMuted(true)? };
+        }
 
         let orientation = mp4::inspect(source.as_ref());
         let stream: IStream = ReadStream { source, position: Mutex::new(0), hidden_matrices: orientation.matrices }.into();
@@ -412,7 +469,7 @@ impl VideoPlayer {
             engine.SetAutoPlay(true)?;
             engine_ex.SetSourceFromByteStream(&byte_stream, &BSTR::from(format!("video.{extension}")))?;
         }
-        Ok(Self { engine, device, context, frames: None, shared, volume: 1.0, rotation: orientation.rotation, _manager: manager, _stream: stream })
+        Ok(Self { engine, device, context, frames: None, shared, volume: 1.0, rotation: orientation.rotation, failed, _manager: manager, _stream: stream })
     }
 
     /// The newest decoded frame, if there is one since the last call.
@@ -536,4 +593,104 @@ impl Drop for VideoPlayer {
         // Stops playback and releases the byte stream before the reader goes away.
         let _ = unsafe { self.engine.Shutdown() };
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A still picture from a video, for gallery cards the phone made no preview for.
+// ---------------------------------------------------------------------------------------------
+
+/// Why no picture could be taken from a video.
+#[derive(Debug)]
+pub enum FrameError {
+    /// Windows cannot decode this video (a codec it lacks, a damaged file); asking again won't help.
+    Unsupported(String),
+    /// The file could not be read, or took too long; worth another try.
+    Unreadable(String),
+}
+
+struct FrameJob {
+    source: Arc<dyn RandomRead>,
+    name: String,
+    reply: mpsc::Sender<Result<ColorImage, FrameError>>,
+}
+
+/// Longest wait for the first picture of one video.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(40);
+/// Videos looked at at once; each one runs a media engine and a decoder.
+const FRAME_WORKERS: usize = 2;
+
+fn frame_workers() -> &'static Mutex<mpsc::Sender<FrameJob>> {
+    static WORKERS: OnceLock<Mutex<mpsc::Sender<FrameJob>>> = OnceLock::new();
+    WORKERS.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<FrameJob>();
+        let rx = Arc::new(Mutex::new(rx));
+        for number in 0..FRAME_WORKERS {
+            let rx = Arc::clone(&rx);
+            let spawned = std::thread::Builder::new().name(format!("video-frames-{number}")).spawn(move || {
+                loop {
+                    let job = match rx.lock() {
+                        Ok(guard) => guard.recv(),
+                        Err(_) => break,
+                    };
+                    let Ok(job) = job else { break };
+                    let result = first_frame_now(job.source, &job.name);
+                    let _ = job.reply.send(result);
+                }
+            });
+            if let Err(error) = spawned {
+                log::warn!("could not start a video thumbnail thread: {error}");
+            }
+        }
+        Mutex::new(tx)
+    })
+}
+
+/// A picture from near the start of a video, with no sound and no window. Blocks the caller until
+/// it has one (or fails); at most two videos are worked on at a time, the rest wait their turn.
+pub fn first_frame(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage, FrameError> {
+    let (reply, answer) = mpsc::channel();
+    let sender = frame_workers().lock().map_err(|_| FrameError::Unreadable("the video thread stopped".into()))?.clone();
+    sender
+        .send(FrameJob { source, name: name.to_owned(), reply })
+        .map_err(|_| FrameError::Unreadable("the video thread stopped".into()))?;
+    answer.recv().map_err(|_| FrameError::Unreadable("the video thread stopped".into()))?
+}
+
+fn first_frame_now(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage, FrameError> {
+    let mut player = VideoPlayer::probe(source, name).map_err(FrameError::Unsupported)?;
+    let started = Instant::now();
+    let failure = |player: &VideoPlayer, message: String| {
+        if player.read_failed() { FrameError::Unreadable(message) } else { FrameError::Unsupported(message) }
+    };
+    // The first picture the engine has.
+    let first = loop {
+        if let PlayState::Failed(message) = player.state() {
+            return Err(failure(&player, message));
+        }
+        if let Some(frame) = player.poll_frame() {
+            break frame;
+        }
+        if started.elapsed() > FRAME_TIMEOUT {
+            return Err(FrameError::Unreadable("the video took too long to open".into()));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    // A second in, so a fade-in from black does not become the thumbnail. If that does not work
+    // out in time the first picture will do.
+    if player.duration() >= 3.0 {
+        player.pause();
+        let _ = player.poll_frame();
+        player.seek(1.0);
+        let seeking = Instant::now();
+        while seeking.elapsed() < Duration::from_secs(10) {
+            if let Some(frame) = player.poll_frame() {
+                return Ok(frame);
+            }
+            if matches!(player.state(), PlayState::Failed(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    Ok(first)
 }

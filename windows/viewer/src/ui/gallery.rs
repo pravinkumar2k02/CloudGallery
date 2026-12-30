@@ -138,7 +138,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     status_bar(app, ui, &library, &mut action);
     egui::CentralPanel::default().show(ui, |ui| grid(app, ui));
     match action {
-        Some(Action::Refresh) => app.begin_scan(false),
+        Some(Action::Refresh) => app.check_now(),
         Some(Action::Lock) => app.lock(),
         Some(Action::Settings) => app.show_settings = true,
         Some(Action::DeepScan) => app.begin_scan(true),
@@ -202,7 +202,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mu
                 if ui.button("🔒").on_hover_text("Lock and forget the key").clicked() {
                     *action = Some(Action::Lock);
                 }
-                if ui.button("⟳").on_hover_text("Check for new uploads").clicked() {
+                if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
                     *action = Some(Action::Refresh);
                 }
                 let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
@@ -345,6 +345,7 @@ fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<
         Some(ThumbSlot::Retry { .. }) => {
             painter.text(rect.center(), Align2::CENTER_CENTER, "⟳", FontId::proportional(rect.width() * 0.3), style::DIM.gamma_multiply(0.5));
         }
+        Some(ThumbSlot::Generating { seen, .. }) => *seen = frame,
         Some(ThumbSlot::Loading { .. }) | None => {}
     }
     if hovered {

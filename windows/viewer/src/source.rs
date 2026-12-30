@@ -36,6 +36,14 @@ enum Origin {
 }
 
 impl FileEntry {
+    /// The Telegram message that holds this file, if it came from Telegram.
+    pub fn message_id(&self) -> Option<i32> {
+        match &self.origin {
+            Origin::Remote(file) => Some(file.message_id),
+            Origin::Path(_) => None,
+        }
+    }
+
     fn from_remote(file: RemoteFile) -> Self {
         Self {
             name: file.name.clone(),
@@ -119,6 +127,30 @@ impl Source {
                 Ok(files.into_iter().map(FileEntry::from_remote).collect())
             }
         }
+    }
+
+    /// Lists files that appeared since `known` was read (a cheap look, safe to repeat every few
+    /// seconds): for Telegram only messages newer than the newest known one, for a folder a fresh
+    /// walk. Files already in `known` are not returned.
+    pub async fn scan_new(&self, known: &[FileEntry]) -> Res<Vec<FileEntry>> {
+        let have: std::collections::HashSet<&str> = known.iter().map(|e| e.name.as_str()).collect();
+        let found = match self {
+            Self::Folder(dir) => {
+                let dir = dir.clone();
+                tokio::task::spawn_blocking(move || {
+                    let mut out = Vec::new();
+                    walk(&dir, 0, &mut out);
+                    out
+                })
+                .await
+                .map_err(|e| AppError::msg(e.to_string()))?
+            }
+            Self::Telegram { client, chat } => {
+                let after = known.iter().filter_map(FileEntry::message_id).max().unwrap_or(0);
+                client.scan_since(*chat, after).await?.into_iter().map(FileEntry::from_remote).collect()
+            }
+        };
+        Ok(found.into_iter().filter(|e| !have.contains(e.name.as_str())).collect())
     }
 
     /// Finds the files for catalog entries that a quick scan did not reach (Telegram only).

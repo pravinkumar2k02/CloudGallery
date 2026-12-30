@@ -15,6 +15,33 @@ fn to_color_image(image: DynamicImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied(size, rgba.as_raw())
 }
 
+/// Longest side of a thumbnail made here, in pixels (the phone's own previews are about as big).
+pub const THUMBNAIL_SIDE: u32 = 256;
+
+/// Shrinks `image` to a thumbnail and encodes it as JPEG, to keep in the thumbnail cache.
+pub fn thumbnail_jpeg(image: &ColorImage, side: u32) -> Res<Vec<u8>> {
+    let [width, height] = image.resolution();
+    if width == 0 || height == 0 {
+        return Err(AppError::Image("the picture is empty".into()));
+    }
+    let mut rgb = Vec::with_capacity(width * height * 3);
+    for pixel in image.pixels() {
+        let [r, g, b, _] = pixel.to_array();
+        rgb.extend_from_slice(&[r, g, b]);
+    }
+    let rgb = image::RgbImage::from_raw(width as u32, height as u32, rgb).ok_or_else(|| AppError::Image("bad picture size".into()))?;
+    let mut picture = DynamicImage::ImageRgb8(rgb);
+    if picture.width().max(picture.height()) > side {
+        picture = picture.resize(side, side, FilterType::Triangle);
+    }
+    let rgb = picture.into_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&rgb)
+        .map_err(|e| AppError::Image(e.to_string()))?;
+    Ok(out)
+}
+
 /// Decodes a small JPEG thumbnail.
 pub fn decode_thumbnail(jpeg: &[u8]) -> Res<ColorImage> {
     let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
@@ -53,6 +80,30 @@ mod tests {
         let mut out = Vec::new();
         JpegEncoder::new(&mut out).write_image(&pixels, width, height, image::ExtendedColorType::Rgb8).unwrap();
         out
+    }
+
+    #[test]
+    fn a_thumbnail_is_small_upright_and_decodes_again() {
+        // 600 x 300: left half red, right half blue.
+        let mut pixels = Vec::new();
+        for _y in 0..300 {
+            for x in 0..600 {
+                pixels.push(if x < 300 { eframe::egui::Color32::from_rgb(220, 20, 20) } else { eframe::egui::Color32::from_rgb(20, 20, 220) });
+            }
+        }
+        let big = ColorImage::new([600, 300], pixels);
+        let jpeg = thumbnail_jpeg(&big, THUMBNAIL_SIDE).unwrap();
+        assert!(jpeg.len() < 8 * 1024, "a thumbnail is small ({} bytes)", jpeg.len());
+        let back = decode_thumbnail(&jpeg).unwrap();
+        assert_eq!(back.resolution(), [256, 128], "aspect ratio kept, longest side 256");
+        let left = back.pixels()[64 * 256 + 20];
+        let right = back.pixels()[64 * 256 + 235];
+        assert!(left.r() > 150 && left.b() < 80, "left stays red: {left:?}");
+        assert!(right.b() > 150 && right.r() < 80, "right stays blue: {right:?}");
+        // A picture that is already small is not enlarged.
+        let tiny = ColorImage::new([40, 20], vec![eframe::egui::Color32::GRAY; 800]);
+        assert_eq!(decode_thumbnail(&thumbnail_jpeg(&tiny, THUMBNAIL_SIDE).unwrap()).unwrap().resolution(), [40, 20]);
+        assert!(thumbnail_jpeg(&ColorImage::new([0, 0], vec![]), THUMBNAIL_SIDE).is_err());
     }
 
     #[test]

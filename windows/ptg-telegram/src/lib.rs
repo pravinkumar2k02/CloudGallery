@@ -325,6 +325,39 @@ impl TelegramClient {
         Ok(files)
     }
 
+    /// Lists the backup files in messages newer than `after_id`, newest first.
+    ///
+    /// Telegram returns a chat newest first, so this reads only as far back as the first message
+    /// the caller already knows: one small request when nothing is new.
+    pub async fn scan_since(&self, chat: i64, after_id: i32) -> Result<Vec<RemoteFile>, TgError> {
+        let peer = self.peer_ref(chat).await?;
+        let mut messages = self
+            .client
+            .search_messages(peer)
+            .filter(tl::enums::MessagesFilter::InputMessagesFilterDocument);
+        let mut files = Vec::new();
+        while let Some(message) = messages.next().await? {
+            if message.id() <= after_id {
+                break;
+            }
+            if let Some(Media::Document(document)) = message.media()
+                && let Some(name) = document.name()
+                && let Some(parsed) = naming::parse(name)
+            {
+                files.push(RemoteFile {
+                    name: name.to_owned(),
+                    parsed,
+                    size: document.size().unwrap_or(0) as u64,
+                    message_id: message.id(),
+                    date: message.date().as_second(),
+                    peer,
+                    document,
+                });
+            }
+        }
+        Ok(files)
+    }
+
     /// Fetches specific messages (as listed by a catalog) and returns the backup files in them.
     ///
     /// Ids may be TDLib ids (server id shifted left by 20 bits, as the Android app stores them) or

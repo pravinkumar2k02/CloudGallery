@@ -66,6 +66,45 @@ pub struct Library {
     pub unlisted: usize,
     /// Catalog entries whose files could not be found (deleted from the chat or beyond the scan).
     pub missing: usize,
+    /// Objects the catalog marks as deleted.
+    pub deleted: HashSet<String>,
+}
+
+impl Library {
+    /// This library plus `fresh` items found later (uploads made while the gallery is open).
+    ///
+    /// Items already shown are ignored, replaced versions drop out, and each new item joins the
+    /// album its metadata names. Everything else is carried over unchanged.
+    pub fn with_new_items(&self, fresh: Vec<Item>) -> Library {
+        let shown: HashSet<&str> = self.items.iter().map(|i| i.id.as_str()).collect();
+        let fresh: Vec<Item> = fresh.into_iter().filter(|i| !shown.contains(i.id.as_str())).collect();
+        let added = fresh.len();
+        let mut albums = self.albums.clone();
+        place_in_albums(&mut albums, fresh.iter());
+        let mut all: Vec<Item> = self.items.iter().map(|i| (**i).clone()).collect();
+        all.extend(fresh);
+        Library {
+            vault: self.vault.clone(),
+            vault_id: self.vault_id.clone(),
+            items: visible(all, &self.deleted).into_iter().map(Arc::new).collect(),
+            albums,
+            people: self.people.clone(),
+            catalog_sequence: self.catalog_sequence,
+            unlisted: self.unlisted + added,
+            missing: self.missing,
+            deleted: self.deleted.clone(),
+        }
+    }
+}
+
+/// New uploads are not in the catalog's album lists yet; place them by album name.
+fn place_in_albums<'a>(albums: &mut [AlbumView], items: impl Iterator<Item = &'a Item>) {
+    for item in items.filter(|i| !i.listed) {
+        let name = &item.object.metadata.album_name;
+        if let Some(album) = albums.iter_mut().find(|a| &a.name == name && !name.is_empty()) {
+            album.object_ids.push(item.id.clone());
+        }
+    }
 }
 
 /// Progress reported while loading.
@@ -268,13 +307,7 @@ pub fn load_library(
     let items = visible(items, &deleted);
     let shown: Vec<&CatalogObject> = items.iter().map(|i| &i.object).collect();
     let mut albums = catalog.albums(&shown);
-    // New uploads are not in the catalog's album lists yet; place them by album name.
-    for item in items.iter().filter(|i| !i.listed) {
-        let name = &item.object.metadata.album_name;
-        if let Some(album) = albums.iter_mut().find(|a| &a.name == name && !name.is_empty()) {
-            album.object_ids.push(item.id.clone());
-        }
-    }
+    place_in_albums(&mut albums, items.iter());
     let present: HashSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
     let people = catalog
         .people
@@ -295,7 +328,75 @@ pub fn load_library(
         catalog_sequence: catalog.sequence,
         unlisted,
         missing,
+        deleted,
     })
+}
+
+/// What a look for new uploads turned up.
+#[derive(Default)]
+pub struct LiveUpdate {
+    /// Files that were not known before.
+    pub new_entries: Vec<FileEntry>,
+    /// New items, read from their part headers.
+    pub items: Vec<Item>,
+    /// Objects tried and how many of their part files were known then, so a half-uploaded object is
+    /// tried again only when more of its parts arrive.
+    pub attempted: Vec<(String, usize)>,
+    /// The sequence of a catalog newer than the one in use, if the phone wrote one.
+    pub newer_catalog: Option<i64>,
+}
+
+/// Looks for uploads made since `known` was read, and reads their headers.
+///
+/// Cheap when nothing changed (one small request for Telegram). Blocking: run it on a blocking task.
+pub fn check_for_new(
+    source: &Source,
+    library: &Library,
+    handle: &Handle,
+    known: &[FileEntry],
+    attempted: &HashMap<String, usize>,
+) -> Res<LiveUpdate> {
+    let new_entries = handle.block_on(source.scan_new(known))?;
+    let newer_catalog = catalogs(&new_entries)
+        .into_iter()
+        .filter(|c| c.vault_id == library.vault_id && c.sequence > library.catalog_sequence)
+        .map(|c| c.sequence)
+        .max();
+
+    let shown: HashSet<&str> = library.items.iter().map(|i| i.id.as_str()).collect();
+    let replaced: HashSet<&str> = library.items.iter().filter_map(|i| i.object.previous_object_id.as_deref()).collect();
+    let mut groups: HashMap<String, Vec<(u32, FileEntry)>> = HashMap::new();
+    for entry in known.iter().chain(new_entries.iter()) {
+        if let Parsed::MediaPart { object_id, part_index } = &entry.parsed
+            && !shown.contains(object_id.as_str())
+            && !replaced.contains(object_id.as_str())
+            && !library.deleted.contains(object_id)
+        {
+            groups.entry(object_id.clone()).or_default().push((*part_index, entry.clone()));
+        }
+    }
+    let candidates: Vec<(String, Vec<(u32, FileEntry)>)> = groups
+        .into_iter()
+        .filter(|(id, parts)| parts.iter().any(|(i, _)| *i == 0) && attempted.get(id) != Some(&parts.len()))
+        .collect();
+
+    let mut update = LiveUpdate { new_entries, newer_catalog, ..LiveUpdate::default() };
+    update.attempted = candidates.iter().map(|(id, parts)| (id.clone(), parts.len())).collect();
+    let vault = &library.vault;
+    update.items = std::thread::scope(|scope| {
+        let workers = 4usize.min(candidates.len().max(1));
+        let chunk = candidates.len().div_ceil(workers).max(1);
+        let jobs: Vec<_> = candidates
+            .chunks(chunk)
+            .map(|slice| {
+                scope.spawn(move || {
+                    slice.iter().filter_map(|(id, parts)| discover(source, vault, handle, id, parts)).collect::<Vec<Item>>()
+                })
+            })
+            .collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap_or_default()).collect()
+    });
+    Ok(update)
 }
 
 fn discover(source: &Source, vault: &VaultKey, handle: &Handle, id: &str, parts: &[(u32, FileEntry)]) -> Option<Item> {

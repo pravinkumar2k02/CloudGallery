@@ -14,7 +14,7 @@ use eframe::egui;
 use ptg_core::{PtgError, RecoverySecret, VaultKey, container::SealedHeader, hex::to_hex, recovery_key, vault::unlock};
 use ptg_telegram::{ApiCredentials, Chat, LoginStep, ScanProgress, TelegramClient};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, mpsc::{self, Receiver}},
     time::{Duration, Instant},
 };
@@ -115,7 +115,16 @@ pub enum ThumbSlot {
     /// Reading it failed (Telegram was busy, the connection dropped...); it is tried again at `at`
     /// while the card is on screen.
     Retry { reason: String, failures: u32, at: Instant },
+    /// The backup holds no preview, so one is being made from the file itself (or waits its turn).
+    /// `seen` is the last frame the card was drawn in; cards scrolled away are skipped.
+    Generating { failures: u32, seen: u64 },
 }
+
+/// Previews made from the files themselves, at most this many at a time (each downloads a picture
+/// or opens a video).
+const MAX_GENERATING: usize = 3;
+/// A card not drawn for this many frames is no longer worth making a preview for.
+const GENERATING_STALE_FRAMES: u64 = 90;
 
 /// Thumbnails that failed to read are tried again this many times, with growing pauses.
 const MAX_THUMB_RETRIES: u32 = 4;
@@ -143,6 +152,9 @@ pub struct App {
     pub thumb_cache: Option<Arc<ThumbCache>>,
     pub thumbs: HashMap<String, ThumbSlot>,
     pub thumbs_in_flight: usize,
+    generating: usize,
+    gen_queue: VecDeque<String>,
+    live: LiveState,
     pub frame: u64,
     pub gallery: Gallery,
     pub viewer: Option<Viewer>,
@@ -156,6 +168,29 @@ pub struct App {
 }
 
 const MAX_THUMBS_IN_FLIGHT: usize = 6;
+
+/// How often the open gallery looks for uploads the phone made meanwhile.
+const LIVE_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Bookkeeping for the look for new uploads.
+struct LiveState {
+    /// A look is running.
+    busy: bool,
+    /// When the last one started.
+    last: Instant,
+    /// The user asked for this one, so say what came of it.
+    manual: bool,
+    /// Objects already tried, with the number of part files known then.
+    attempted: HashMap<String, usize>,
+    /// The "phone wrote a newer index" note was shown.
+    told_about_catalog: bool,
+}
+
+impl LiveState {
+    fn new() -> Self {
+        Self { busy: false, last: Instant::now(), manual: false, attempted: HashMap::new(), told_about_catalog: false }
+    }
+}
 
 impl App {
     /// Creates the app and starts whatever the saved settings call for.
@@ -187,6 +222,9 @@ impl App {
             thumb_cache: None,
             thumbs: HashMap::new(),
             thumbs_in_flight: 0,
+            generating: 0,
+            gen_queue: VecDeque::new(),
+            live: LiveState::new(),
             frame: 0,
             gallery: Gallery::default(),
             viewer: None,
@@ -551,8 +589,8 @@ impl App {
         match result {
             Ok(library) => {
                 self.thumb_cache = ThumbCache::new(&self.data, &library.vault).map(Arc::new);
-                self.thumbs.clear();
-                self.thumbs_in_flight = 0;
+                self.reset_thumbs();
+                self.live = LiveState::new();
                 self.gallery = Gallery::default();
                 self.library = Some(Arc::new(library));
                 self.viewer = None;
@@ -579,8 +617,7 @@ impl App {
         self.viewer = None;
         self.library = None;
         self.vault = None;
-        self.thumbs.clear();
-        self.thumbs_in_flight = 0;
+        self.reset_thumbs();
         self.thumb_cache = None;
         self.begin_scan(false);
     }
@@ -608,6 +645,74 @@ impl App {
         }
     }
 
+    // ---------------------------------------------------------------- new uploads while open
+
+    /// Looks for new uploads right now instead of waiting for the timer.
+    pub fn check_now(&mut self) {
+        self.live.manual = true;
+        self.live.last = Instant::now().checked_sub(LIVE_INTERVAL).unwrap_or_else(Instant::now);
+        if self.live.busy {
+            self.toast("Already looking for new uploads…", false);
+        }
+    }
+
+    fn tick_live(&mut self, ctx: &egui::Context) {
+        if !matches!(self.screen, Screen::Gallery) {
+            return;
+        }
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        // Keep the clock running while the window is otherwise idle.
+        ctx.request_repaint_after(LIVE_INTERVAL);
+        if self.live.busy || self.live.last.elapsed() < LIVE_INTERVAL {
+            return;
+        }
+        self.live.busy = true;
+        self.live.last = Instant::now();
+        let entries = Arc::clone(&self.entries);
+        let attempted = self.live.attempted.clone();
+        let base = Arc::as_ptr(&library) as usize;
+        self.jobs.blocking(move |jobs| {
+            let result = library::check_for_new(&source, &library, &jobs.handle(), &entries, &attempted);
+            jobs.send(Event::Live { base, result });
+        });
+    }
+
+    fn on_live(&mut self, base: usize, result: Res<library::LiveUpdate>) {
+        self.live.busy = false;
+        let manual = std::mem::take(&mut self.live.manual);
+        let current = self.library.as_ref().map(|l| Arc::as_ptr(l) as usize);
+        if current != Some(base) {
+            return; // the gallery was reloaded or closed meanwhile
+        }
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                log::warn!("looking for new uploads failed: {error}");
+                if manual {
+                    self.toast(format!("Could not look for new uploads: {error}"), true);
+                }
+                return;
+            }
+        };
+        self.live.attempted.extend(update.attempted);
+        if !update.new_entries.is_empty() {
+            Arc::make_mut(&mut self.entries).extend(update.new_entries);
+        }
+        let found = update.items.len();
+        if found > 0
+            && let Some(library) = self.library.clone()
+        {
+            self.library = Some(Arc::new(library.with_new_items(update.items)));
+            self.toast(if found == 1 { "1 new item from the phone".to_owned() } else { format!("{found} new items from the phone") }, false);
+        } else if manual {
+            self.toast("No new uploads", false);
+        }
+        if update.newer_catalog.is_some() && !self.live.told_about_catalog {
+            self.live.told_about_catalog = true;
+            self.toast("The phone updated its index. Settings → Reload the backup applies edits and deletions.", false);
+        }
+    }
+
     /// Whether the thumbnail of `id` should be requested now: never tried, or a retry that is due.
     pub fn thumb_needed(&self, id: &str) -> bool {
         match self.thumbs.get(id) {
@@ -622,13 +727,46 @@ impl App {
         match self.thumbs.get(id)? {
             ThumbSlot::Missing { reason } => Some(reason.clone()),
             ThumbSlot::Retry { reason, .. } => Some(format!("The preview could not be read yet ({reason}). Trying again.")),
+            ThumbSlot::Generating { .. } => Some("The backup holds no preview for this item, so one is being made from the file.".to_owned()),
             _ => None,
         }
     }
 
     /// Forgets thumbnails that failed, so the visible ones are requested afresh.
     pub fn retry_failed_thumbs(&mut self) {
-        self.thumbs.retain(|_, slot| matches!(slot, ThumbSlot::Ready { .. } | ThumbSlot::Loading { .. }));
+        self.thumbs.retain(|_, slot| matches!(slot, ThumbSlot::Ready { .. } | ThumbSlot::Loading { .. } | ThumbSlot::Generating { .. }));
+    }
+
+    /// Forgets every thumbnail and all work on them (a new library, locking, a cleared cache).
+    pub fn reset_thumbs(&mut self) {
+        self.thumbs.clear();
+        self.thumbs_in_flight = 0;
+        self.generating = 0;
+        self.gen_queue.clear();
+    }
+
+    /// Starts making previews for queued cards that are still on screen, a few at a time.
+    fn pump_generation(&mut self) {
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        while self.generating < MAX_GENERATING {
+            let Some(id) = self.gen_queue.pop_front() else { break };
+            match self.thumbs.get(&id) {
+                Some(ThumbSlot::Generating { seen, .. }) if self.frame.saturating_sub(*seen) <= GENERATING_STALE_FRAMES => {}
+                Some(ThumbSlot::Generating { .. }) => {
+                    // Scrolled away meanwhile: forget it, and it is asked for again if it comes back.
+                    self.thumbs.remove(&id);
+                    continue;
+                }
+                _ => continue,
+            }
+            let Some(item) = library.items.iter().find(|i| i.id == id).cloned() else {
+                self.thumbs.remove(&id);
+                continue;
+            };
+            self.generating += 1;
+            let (source, vault, cache) = (source.clone(), library.vault.clone(), self.thumb_cache.clone());
+            self.jobs.blocking(move |jobs| jobs::generate_thumbnail(jobs, &source, &item, &vault, cache.as_ref()));
+        }
     }
 
     fn evict_thumbs(&mut self) {
@@ -731,10 +869,15 @@ impl App {
                 }
             }
             Event::Library(result) => self.on_library(result),
-            Event::Thumb { id, outcome } => {
-                self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
+            Event::Live { base, result } => self.on_live(base, result),
+            Event::Thumb { id, outcome, generated } => {
+                if generated {
+                    self.generating = self.generating.saturating_sub(1);
+                } else {
+                    self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
+                }
                 let earlier = match self.thumbs.get(&id) {
-                    Some(ThumbSlot::Loading { failures }) => *failures,
+                    Some(ThumbSlot::Loading { failures } | ThumbSlot::Generating { failures, .. }) => *failures,
                     _ => 0,
                 };
                 let slot = match outcome {
@@ -743,6 +886,10 @@ impl App {
                         last_used: self.frame,
                     },
                     ThumbOutcome::Final(reason) => ThumbSlot::Missing { reason },
+                    ThumbOutcome::Generate => {
+                        self.gen_queue.push_back(id.clone());
+                        ThumbSlot::Generating { failures: earlier, seen: self.frame }
+                    }
                     ThumbOutcome::Retry(reason) if earlier < MAX_THUMB_RETRIES => {
                         // 3 s, 9 s, 27 s, 81 s: long enough for Telegram to calm down.
                         let pause = Duration::from_secs(3 * 3u64.pow(earlier));
@@ -778,6 +925,8 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
         self.evict_thumbs();
+        self.pump_generation();
+        self.tick_live(ctx);
         self.update_video(ctx);
         #[cfg(debug_assertions)]
         self.run_test_hooks(ctx);
