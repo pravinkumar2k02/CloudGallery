@@ -446,6 +446,8 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
         scroll = scroll.vertical_scroll_offset(y);
     }
     let mut wanted: Vec<Arc<Item>> = Vec::new();
+    // The first and last card drawn, to know what lies just beyond the screen.
+    let mut drawn: Option<(usize, usize)> = None;
     let mut opened = None;
     // A click that changes the selection is applied once the list is back in the gallery.
     let mut select: Option<(usize, bool)> = None;
@@ -480,6 +482,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
                             continue;
                         }
                         let item = &visible[index];
+                        drawn = Some(drawn.map_or((index, index), |(first, last)| (first.min(index), last.max(index))));
                         let cell_id = ui.scope_id().with(("cell", &item.id));
                         let response = ui.interact(rect, cell_id, Sense::click());
                         // The tick box shows while the pointer is over the card or while selecting.
@@ -513,6 +516,12 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+    // Pictures just beyond the screen are fetched in spare slots, except while the grid is racing past them.
+    let racing = app.gallery.scroll_moved.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
+    let ahead: Vec<Arc<Item>> = match drawn {
+        Some((first, last)) if !racing => crate::thumbs::read_ahead(&visible, first, last).into_iter().cloned().collect(),
+        _ => Vec::new(),
+    };
     app.gallery.visible = visible;
     app.gallery.rows = rows;
     let offset = shown.state.clamped_offset().y;
@@ -528,7 +537,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
         Some((index, false)) => app.gallery.toggle(index),
         None => {}
     }
-    app.request_thumbs(&wanted);
+    app.request_thumbs(ui.ctx(), &wanted, &ahead);
     if let Some(index) = opened {
         app.open_viewer(ui.ctx(), index);
     }

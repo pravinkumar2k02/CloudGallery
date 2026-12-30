@@ -7,7 +7,7 @@ use crate::{
     library::{self, CatalogRef, Item, Library, Stage},
     secure::Dpapi,
     source::{FileEntry, Source},
-    thumbs::ThumbCache,
+    thumbs::{self, ThumbCache},
     ui::{gallery::Gallery, viewer::Viewer},
     upload::{self, Candidate, FolderSink, PartSink, TelegramSink},
 };
@@ -15,7 +15,7 @@ use eframe::egui;
 use ptg_core::{PtgError, RecoverySecret, VaultKey, container::SealedHeader, hex::to_hex, recovery_key, vault::unlock};
 use ptg_telegram::{ApiCredentials, Chat, LoginStep, ScanProgress, TelegramClient};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -217,7 +217,6 @@ pub struct App {
     test_hooks_pending: bool,
 }
 
-const MAX_THUMBS_IN_FLIGHT: usize = 6;
 
 /// How often the open gallery looks for uploads the phone made meanwhile.
 const LIVE_INTERVAL: Duration = Duration::from_secs(20);
@@ -234,11 +233,13 @@ struct LiveState {
     attempted: HashMap<String, usize>,
     /// The "phone wrote a newer index" note was shown.
     told_about_catalog: bool,
+    /// Objects this app uploaded itself; their arrival needs no "new item" popup after the upload's own.
+    own_uploads: HashSet<String>,
 }
 
 impl LiveState {
     fn new() -> Self {
-        Self { busy: false, last: Instant::now(), manual: false, attempted: HashMap::new(), told_about_catalog: false }
+        Self { busy: false, last: Instant::now(), manual: false, attempted: HashMap::new(), told_about_catalog: false, own_uploads: HashSet::new() }
     }
 }
 
@@ -680,23 +681,28 @@ impl App {
 
     // ---------------------------------------------------------------- thumbnails and viewing
 
-    /// Starts loading thumbnails for the items drawn this frame.
-    pub fn request_thumbs(&mut self, wanted: &[Arc<Item>]) {
+    /// Starts loading thumbnails: first the items drawn this frame, then (in spare slots) `ahead`,
+    /// the ones just beyond the screen, so they are ready by the time they scroll into view.
+    pub fn request_thumbs(&mut self, ctx: &egui::Context, wanted: &[Arc<Item>], ahead: &[Arc<Item>]) {
         let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
-        for item in wanted {
-            if self.thumbs_in_flight >= MAX_THUMBS_IN_FLIGHT {
-                break;
-            }
-            if !self.thumb_needed(&item.id) {
-                continue;
-            }
+        // While Telegram asks for patience, more requests only queue up behind the wait.
+        if let Some(pause) = self.telegram.as_ref().and_then(|t| t.throttled_for()) {
+            ctx.request_repaint_after(pause.min(Duration::from_secs(1)));
+            return;
+        }
+        let slots = if matches!(source, Source::Telegram { .. }) { thumbs::SLOTS_TELEGRAM } else { thumbs::SLOTS_FOLDER };
+        let plan: Vec<Arc<Item>> = thumbs::plan_loads(wanted, ahead, self.thumbs_in_flight, slots, |item| self.thumb_needed(&item.id))
+            .into_iter()
+            .cloned()
+            .collect();
+        for item in plan {
             let failures = match self.thumbs.get(&item.id) {
                 Some(ThumbSlot::Retry { failures, .. }) => *failures,
                 _ => 0,
             };
             self.thumbs.insert(item.id.clone(), ThumbSlot::Loading { failures });
             self.thumbs_in_flight += 1;
-            let (source, item, vault, cache) = (source.clone(), Arc::clone(item), library.vault.clone(), self.thumb_cache.clone());
+            let (source, vault, cache) = (source.clone(), library.vault.clone(), self.thumb_cache.clone());
             self.jobs.blocking(move |jobs| jobs::load_thumbnail(jobs, &source, &item, &vault, cache.as_ref()));
         }
     }
@@ -755,11 +761,18 @@ impl App {
             Arc::make_mut(&mut self.entries).extend(update.new_entries);
         }
         let found = update.items.len();
+        // The upload popup already told about files sent from this PC; only others are news.
+        let from_elsewhere = update.items.iter().filter(|i| !self.live.own_uploads.contains(&i.id)).count();
         if found > 0
             && let Some(library) = self.library.clone()
         {
             self.library = Some(Arc::new(library.with_new_items(update.items)));
-            self.toast(if found == 1 { "1 new item in the backup".to_owned() } else { format!("{found} new items in the backup") }, false);
+            if from_elsewhere > 0 {
+                self.toast(
+                    if from_elsewhere == 1 { "1 new item in the backup".to_owned() } else { format!("{from_elsewhere} new items in the backup") },
+                    false,
+                );
+            }
         } else if manual {
             self.toast("No new uploads", false);
         }
@@ -978,9 +991,14 @@ impl App {
                 self.uploading = None;
                 if !report.uploaded.is_empty() {
                     // Show the new files in the gallery now instead of at the next timer tick.
-                    self.check_now();
+                    self.live.own_uploads.extend(report.uploaded.iter().map(|u| u.object_id.clone()));
+                    self.live.last = Instant::now().checked_sub(LIVE_INTERVAL).unwrap_or_else(Instant::now);
                 }
-                self.upload_report = Some(report);
+                // A clean batch only needs a short popup; failures keep the full report with reasons.
+                match report.popup_text() {
+                    Some(text) => self.toast(text, false),
+                    None => self.upload_report = Some(report),
+                }
             }
             Event::SavedMany(report) => {
                 self.saving = None;
@@ -1162,7 +1180,7 @@ impl App {
             }),
         };
         let options = upload::Options { album: draft.album.trim().to_owned(), ..upload::Options::default() };
-        let known: std::collections::HashSet<String> = library.items.iter().map(|i| i.object.plaintext_sha256.to_ascii_lowercase()).collect();
+        let known: HashSet<String> = library.items.iter().map(|i| i.object.plaintext_sha256.to_ascii_lowercase()).collect();
         let cancel = Arc::new(AtomicBool::new(false));
         self.uploading = Some(UploadBatch { cancel: Arc::clone(&cancel), files: draft.files.len(), progress: None, started: Instant::now() });
         self.upload_report = None;

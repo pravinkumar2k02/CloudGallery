@@ -246,6 +246,36 @@ pub struct Report {
     pub skipped: usize,
 }
 
+impl Report {
+    /// One line for a small popup, when the batch went without failures and needs no detail.
+    ///
+    /// `None` when something failed: the reasons need the full report.
+    pub fn popup_text(&self) -> Option<String> {
+        if !self.failed.is_empty() {
+            return None;
+        }
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let done = self.uploaded.len();
+        let already = self.duplicates.len();
+        let mut text = if self.cancelled {
+            match done {
+                0 => format!("Upload stopped. Nothing was added; {} file{} not sent", self.skipped, plural(self.skipped)),
+                _ => format!("Upload stopped. {done} file{} added; {} not sent", plural(done), self.skipped),
+            }
+        } else if done > 0 {
+            format!("Upload successful: {done} file{} added to the backup", plural(done))
+        } else if already > 0 {
+            return Some(format!("Nothing new: {already} file{} already in the backup", plural(already)));
+        } else {
+            return Some("Nothing was uploaded".to_owned());
+        };
+        if already > 0 {
+            text.push_str(&format!(" ({already} already there)"));
+        }
+        Some(text)
+    }
+}
+
 /// A part that has been placed at the destination.
 #[derive(Clone, Debug)]
 pub struct Sent {
@@ -556,4 +586,38 @@ pub fn upload_all(
         }
     }
     report
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    fn uploaded(n: usize) -> Vec<Uploaded> {
+        (0..n)
+            .map(|i| Uploaded { name: format!("f{i}.jpg"), object_id: "0".repeat(32), parts: 1, bytes: 1, sha256: "0".repeat(64) })
+            .collect()
+    }
+
+    #[test]
+    fn a_clean_upload_gets_a_one_line_popup() {
+        let one = Report { uploaded: uploaded(1), ..Report::default() };
+        assert_eq!(one.popup_text().as_deref(), Some("Upload successful: 1 file added to the backup"));
+        let many = Report { uploaded: uploaded(3), duplicates: vec!["x.jpg".into()], ..Report::default() };
+        assert_eq!(many.popup_text().as_deref(), Some("Upload successful: 3 files added to the backup (1 already there)"));
+    }
+
+    #[test]
+    fn nothing_new_and_stopped_batches_also_get_a_popup() {
+        let same = Report { duplicates: vec!["a".into(), "b".into()], ..Report::default() };
+        assert_eq!(same.popup_text().as_deref(), Some("Nothing new: 2 files already in the backup"));
+        assert_eq!(Report::default().popup_text().as_deref(), Some("Nothing was uploaded"));
+        let stopped = Report { uploaded: uploaded(2), cancelled: true, skipped: 5, ..Report::default() };
+        assert_eq!(stopped.popup_text().as_deref(), Some("Upload stopped. 2 files added; 5 not sent"));
+    }
+
+    #[test]
+    fn failures_keep_the_full_report() {
+        let report = Report { uploaded: uploaded(2), failed: vec![("bad.mp4".into(), "too big".into())], ..Report::default() };
+        assert!(report.popup_text().is_none());
+    }
 }
