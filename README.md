@@ -397,8 +397,8 @@ Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist a
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
 **After 1.9.0 (on `main`, not yet released):** the Windows viewer gained multi-select saving and
-uploading pictures and videos from the PC. The Rust workspace's 91 tests pass (`ptg-core` 33,
-`ptg-telegram` 9, viewer 49; one more `ptg-core` test is `#[ignore]`d because it regenerates
+uploading pictures and videos from the PC. The Rust workspace's 93 tests pass (`ptg-core` 33,
+`ptg-telegram` 9, viewer 51; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The Android code was not changed;
 one Kotlin test was added (`RustWrittenFixtureTest`): the phone's own reader opens and fully
 decrypts the `.ptg` parts the Rust writer produced, including multi-part and empty files. That

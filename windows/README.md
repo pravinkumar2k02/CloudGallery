@@ -82,6 +82,10 @@ the phone.
   own and is deliberately not done.
 * Uploading needs the backup's key slots (a passphrase or recovery key stored in the backup), so it
   isn't offered for a device-bound backup, which a PC could not open anyway.
+**Finding your place.** A handle at the right edge shows where you are in the library. Drag it, or
+click the strip, to jump; while you scroll, drag or point at it, a bubble names the month at the
+top of the screen (*October 2025*), and pointing at the strip also marks where each year starts.
+
 Pictures newer than the phone's last index are found too: an upload that the latest catalog
 doesn't list yet is discovered from the file itself and marked **NEW**.
 
@@ -130,7 +134,7 @@ set `CLOUDGALLERY_DATA` to choose another). *Settings → Open data folder* show
 
 The *api_hash*, the Telegram session and the remembered key are protected with DPAPI, which
 ties them to your Windows account. That stops other users and a copied data folder, but **not** malware or
-someone signed in as you; the same is true of the phone's protections. *Lock* forgets the key at
+someone signed in as you; the same is true of the phone's protections. *Settings → Lock now* forgets the key at
 once, and deleting the `data` folder removes everything. The passphrase and recovery key are
 never written anywhere unless you opt in with *Keep this PC unlocked*.
 

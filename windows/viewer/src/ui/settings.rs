@@ -15,6 +15,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     let mut clear_cache = false;
     let mut retry_thumbs = false;
     let mut forget_key = false;
+    let mut lock = false;
     egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(430.0).show(ctx, |ui| {
         ui.label(RichText::new("Source").strong());
         match &app.settings.source {
@@ -50,6 +51,13 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 .small()
                 .color(style::DIM),
         );
+        if ui
+            .button("🔒 Lock now")
+            .on_hover_text("Forgets the key and asks for the passphrase or recovery key again (also turns off Keep this PC unlocked)")
+            .clicked()
+        {
+            lock = true;
+        }
         ui.horizontal(|ui| {
             if ui.button("Delete cached thumbnails").clicked() {
                 clear_cache = true;
@@ -74,6 +82,11 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     });
     if !open {
         app.show_settings = false;
+    }
+    if lock {
+        app.show_settings = false;
+        app.lock();
+        return;
     }
     if forget_key {
         app.data.forget_vault_key();

@@ -8,10 +8,20 @@ use crate::{
 };
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, pos2, vec2};
 use ptg_core::MediaKind;
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const GAP: f32 = 6.0;
 const HEADER_HEIGHT: f32 = 44.0;
+/// The strip at the right edge that holds the fast-scroll handle.
+const TRACK_WIDTH: f32 = 22.0;
+/// Height of the fast-scroll handle.
+const HANDLE_HEIGHT: f32 = 44.0;
+/// How long the month bubble stays after the scrolling stops.
+const BUBBLE_LINGER: Duration = Duration::from_millis(1400);
 
 /// Which items are shown.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,6 +63,12 @@ pub struct Gallery {
     pub select_mode: bool,
     /// Where a Shift-click range starts: an index into `visible`.
     anchor: Option<usize>,
+    /// Top of each month's heading (in scroll offset) and its text, in order.
+    headers: Vec<(f32, String)>,
+    /// Scroll offset at the last frame.
+    last_offset: f32,
+    /// When the grid last moved, for the month bubble.
+    scroll_moved: Option<Instant>,
 }
 
 impl Gallery {
@@ -140,6 +156,12 @@ impl Gallery {
         self.visible.iter().filter(|i| self.selected.contains(&i.id)).cloned().collect()
     }
 
+    /// The month heading that is at the top of the screen when scrolled to `offset`.
+    fn month_at(&self, offset: f32) -> Option<&str> {
+        let at = self.headers.partition_point(|(y, _)| *y <= offset + 8.0);
+        self.headers.get(at.saturating_sub(1)).map(|(_, label)| label.as_str())
+    }
+
     fn layout(&mut self, width: f32, target: f32) {
         let key = (self.visible.len(), width.to_bits(), target.to_bits());
         if self.rows_for == Some(key) {
@@ -148,6 +170,7 @@ impl Gallery {
         let cols = (((width + GAP) / (target + GAP)).floor() as usize).max(1);
         let cell = (width - GAP * (cols as f32 - 1.0)) / cols as f32;
         self.rows.clear();
+        self.headers.clear();
         let mut y = 0.0;
         let mut index = 0;
         let mut label = String::new();
@@ -155,6 +178,7 @@ impl Gallery {
             let heading = util::month_heading(self.visible[index].taken_ms());
             if heading != label {
                 label = heading.clone();
+                self.headers.push((y, heading.clone()));
                 self.rows.push(Row::Header { y, label: heading });
                 y += HEADER_HEIGHT;
             }
@@ -175,7 +199,6 @@ impl Gallery {
 
 enum Action {
     Refresh,
-    Lock,
     Settings,
     DeepScan,
     Upload,
@@ -193,7 +216,6 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| grid(app, ui));
     match action {
         Some(Action::Refresh) => app.check_now(),
-        Some(Action::Lock) => app.lock(),
         Some(Action::Settings) => app.show_settings = true,
         Some(Action::DeepScan) => app.begin_scan(true),
         Some(Action::Upload) => app.pick_files_to_upload(),
@@ -212,7 +234,7 @@ fn filter_chip(ui: &mut egui::Ui, filter: &mut Filter, value: Filter, label: &st
 fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
     egui::Panel::top("gallery-top").frame(egui::Frame::new().fill(style::PANEL).inner_margin(egui::Margin::symmetric(14, 8))).show(ui, |ui| {
         // Everything fits on one line from about this width on; below it the buttons get a line of their own.
-        let narrow = ui.available_width() < 1050.0;
+        let narrow = ui.available_width() < 1010.0;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("☁ Cloud Gallery").strong().size(17.0));
             ui.add_space(10.0);
@@ -266,39 +288,36 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mu
 /// The buttons and sliders at the right of the top bar, laid out right to left.
 fn right_controls(app: &mut App, ui: &mut egui::Ui, action: &mut Option<Action>) {
     ui.spacing_mut().slider_width = 60.0;
-        if ui.button("⚙").on_hover_text("Settings").clicked() {
-            *action = Some(Action::Settings);
+    if ui.button("⚙").on_hover_text("Settings").clicked() {
+        *action = Some(Action::Settings);
+    }
+    if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
+        *action = Some(Action::Refresh);
+    }
+    let blocker = app.upload_blocker();
+    let upload = ui.add_enabled(blocker.is_none(), egui::Button::new("⬆"));
+    let upload = match &blocker {
+        None => upload.on_hover_text("Add pictures and videos from this PC to the backup (you can also drop them on the window)"),
+        Some(reason) => upload.on_disabled_hover_text(reason),
+    };
+    if upload.clicked() {
+        *action = Some(Action::Upload);
+    }
+    let select_label = RichText::new("☑").color(if app.gallery.select_mode { Color32::WHITE } else { style::DIM });
+    let select_button = egui::Button::new(select_label).fill(if app.gallery.select_mode { style::ACCENT.gamma_multiply(0.7) } else { Color32::TRANSPARENT });
+    if ui.add(select_button).on_hover_text("Select pictures to save together (Ctrl-click and Shift-click also select)").clicked() {
+        if app.gallery.select_mode {
+            app.gallery.clear_selection();
+        } else {
+            app.gallery.select_mode = true;
         }
-        if ui.button("🔒").on_hover_text("Lock and forget the key").clicked() {
-            *action = Some(Action::Lock);
-        }
-        if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
-            *action = Some(Action::Refresh);
-        }
-        let blocker = app.upload_blocker();
-        let upload = ui.add_enabled(blocker.is_none(), egui::Button::new("⬆"));
-        let upload = match &blocker {
-            None => upload.on_hover_text("Add pictures and videos from this PC to the backup (you can also drop them on the window)"),
-            Some(reason) => upload.on_disabled_hover_text(reason),
-        };
-        if upload.clicked() {
-            *action = Some(Action::Upload);
-        }
-        let select_label = RichText::new("☑").color(if app.gallery.select_mode { Color32::WHITE } else { style::DIM });
-        let select_button = egui::Button::new(select_label).fill(if app.gallery.select_mode { style::ACCENT.gamma_multiply(0.7) } else { Color32::TRANSPARENT });
-        if ui.add(select_button).on_hover_text("Select pictures to save together (Ctrl-click and Shift-click also select)").clicked() {
-            if app.gallery.select_mode {
-                app.gallery.clear_selection();
-            } else {
-                app.gallery.select_mode = true;
-            }
-        }
-        let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
-        if ui.button(order).clicked() {
-            app.settings.oldest_first = !app.settings.oldest_first;
-            app.save_settings();
-        }
-        ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
+    }
+    let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
+    if ui.button(order).clicked() {
+        app.settings.oldest_first = !app.settings.oldest_first;
+        app.save_settings();
+    }
+    ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
 }
 
 /// The strip with what is selected and what can be done with it.
@@ -386,7 +405,12 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let target = app.settings.thumb_size;
-    let width = ui.available_width() - 14.0;
+    // The grid and, at the right edge, the strip with the fast-scroll handle.
+    let panel = ui.available_rect_before_wrap();
+    let track = Rect::from_min_max(pos2(panel.right() - TRACK_WIDTH, panel.top()), panel.right_bottom());
+    let body = Rect::from_min_max(panel.min, pos2(track.left(), panel.bottom()));
+    let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt("gallery-body").max_rect(body).layout(*ui.layout()));
+    let width = body.width() - 6.0;
     app.gallery.layout(width, target);
 
     let visible = std::mem::take(&mut app.gallery.visible);
@@ -394,9 +418,27 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     let (cell, total_height) = (app.gallery.cell, app.gallery.total_height);
     let reveal = app.gallery.reveal.take().and_then(|i| app.gallery.y_of_rows(&rows, i));
 
-    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
-    if let Some(y) = reveal {
-        scroll = scroll.vertical_scroll_offset((y - 60.0).max(0.0));
+    // The handle: dragging it, clicking the strip or turning the wheel over it moves the grid.
+    let max_scroll = (total_height - panel.height()).max(0.0);
+    let mut handle_offset = None;
+    let (mut hovering_track, mut dragging_track) = (false, false);
+    if max_scroll > 1.0 {
+        let strip = ui.interact(track, ui.scope_id().with("fast-scroll"), Sense::click_and_drag());
+        hovering_track = strip.hovered() || strip.is_pointer_button_down_on();
+        dragging_track = strip.is_pointer_button_down_on();
+        if dragging_track && let Some(p) = strip.interact_pointer_pos() {
+            let fraction = ((p.y - track.top() - HANDLE_HEIGHT / 2.0) / (track.height() - HANDLE_HEIGHT)).clamp(0.0, 1.0);
+            handle_offset = Some(fraction * max_scroll);
+        } else if strip.hovered() {
+            let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+            if wheel != 0.0 {
+                handle_offset = Some((app.gallery.last_offset - wheel).clamp(0.0, max_scroll));
+            }
+        }
+    }
+    let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if let Some(y) = handle_offset.or(reveal.map(|y| (y - 60.0).max(0.0))) {
+        scroll = scroll.vertical_scroll_offset(y);
     }
     let mut wanted: Vec<Arc<Item>> = Vec::new();
     let mut opened = None;
@@ -405,7 +447,7 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     let selecting = app.gallery.selecting();
     let modifiers = ui.input(|i| i.modifiers);
     let pointer = ui.input(|i| i.pointer.hover_pos());
-    scroll.show_viewport(ui, |ui, viewport| {
+    let shown = scroll.show_viewport(&mut body_ui, |ui, viewport| {
         ui.set_height(total_height);
         let origin = ui.min_rect().min;
         let painter = ui.painter().clone();
@@ -468,6 +510,14 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     });
     app.gallery.visible = visible;
     app.gallery.rows = rows;
+    let offset = shown.state.clamped_offset().y;
+    if (offset - app.gallery.last_offset).abs() > 0.5 {
+        app.gallery.last_offset = offset;
+        app.gallery.scroll_moved = Some(Instant::now());
+    }
+    if max_scroll > 1.0 {
+        fast_scroll_handle(app, ui, track, offset, max_scroll, hovering_track, dragging_track);
+    }
     match select {
         Some((index, true)) => app.gallery.select_range(index),
         Some((index, false)) => app.gallery.toggle(index),
@@ -476,6 +526,79 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     app.request_thumbs(&wanted);
     if let Some(index) = opened {
         app.open_viewer(ui.ctx(), index);
+    }
+}
+
+/// The handle at the right edge, as in the phone app: it shows where you are in the library, and
+/// while it is dragged, hovered or the grid scrolls it names the month (and, while pointing at it,
+/// marks where each year starts).
+fn fast_scroll_handle(app: &App, ui: &mut egui::Ui, track: Rect, offset: f32, max_scroll: f32, hovering: bool, dragging: bool) {
+    let ctx = ui.ctx().clone();
+    let since_move = app.gallery.scroll_moved.map(|t| t.elapsed());
+    let recent = since_move.is_some_and(|t| t < BUBBLE_LINGER);
+    if let (true, Some(t)) = (recent && !hovering && !dragging, since_move) {
+        ctx.request_repaint_after(BUBBLE_LINGER.saturating_sub(t) + Duration::from_millis(60));
+    }
+    let id = ui.scope_id().with("fast-scroll-fade");
+    let active = ctx.animate_bool_with_time(id, hovering || dragging || recent, 0.15);
+    let pointing = ctx.animate_bool_with_time(id.with("years"), hovering || dragging, 0.15);
+
+    let travel = track.height() - HANDLE_HEIGHT;
+    let fraction = (offset / max_scroll).clamp(0.0, 1.0);
+    let top = track.top() + fraction * travel;
+    let painter = ui.painter();
+
+    // The handle: a thin line that widens into a grip when it is in use.
+    let width = 4.0 + 10.0 * active;
+    let handle = Rect::from_min_size(pos2(track.right() - 3.0 - width, top), vec2(width, HANDLE_HEIGHT));
+    let colour = if dragging { style::ACCENT } else { style::DIM };
+    painter.rect_filled(handle, width / 2.0, colour.gamma_multiply(0.4 + 0.6 * active));
+    if active > 0.5 {
+        for dy in [-4.0, 0.0, 4.0] {
+            let y = handle.center().y + dy;
+            painter.line_segment([pos2(handle.left() + 3.5, y), pos2(handle.right() - 3.5, y)], Stroke::new(1.5, Color32::from_rgba_unmultiplied(0x0e, 0x10, 0x14, (230.0 * active) as u8)));
+        }
+    }
+
+    // Where each year starts, only while pointing at the strip.
+    if pointing > 0.01 {
+        let mut last_y = f32::NEG_INFINITY;
+        let mut last_year = "";
+        for (y, label) in &app.gallery.headers {
+            let year = label.rsplit(' ').next().filter(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit()));
+            let Some(year) = year else { continue };
+            if year == last_year {
+                continue;
+            }
+            last_year = year;
+            let at = track.top() + HANDLE_HEIGHT / 2.0 + (y / max_scroll).clamp(0.0, 1.0) * travel;
+            // Not under the bubble, and not on top of another year.
+            if (at - handle.center().y).abs() < 22.0 || at - last_y < 18.0 {
+                continue;
+            }
+            last_y = at;
+            painter.text(
+                pos2(handle.left() - 10.0, at),
+                Align2::RIGHT_CENTER,
+                year,
+                FontId::proportional(12.0),
+                style::DIM.gamma_multiply(pointing),
+            );
+        }
+    }
+
+    // The month bubble.
+    if active > 0.01
+        && let Some(month) = app.gallery.month_at(offset)
+    {
+        let galley = painter.layout_no_wrap(month.to_owned(), FontId::proportional(15.0), Color32::from_rgb(0x14, 0x17, 0x1c).gamma_multiply(active));
+        let size = galley.size() + vec2(28.0, 16.0);
+        let right = handle.left() - 10.0;
+        let y = (handle.center().y - size.y / 2.0).clamp(track.top() + 2.0, track.bottom() - size.y - 2.0);
+        let bubble = Rect::from_min_size(pos2(right - size.x, y), size);
+        painter.rect_filled(bubble.translate(vec2(0.0, 2.0)), 18.0, Color32::from_black_alpha((90.0 * active) as u8));
+        painter.rect_filled(bubble, 18.0, Color32::from_rgb(0xe3, 0xe7, 0xee).gamma_multiply(active));
+        painter.galley(bubble.min + vec2(14.0, 8.0), galley, Color32::BLACK);
     }
 }
 
@@ -558,5 +681,34 @@ impl Gallery {
             Row::Cells { y, start, end } if (*start..*end).contains(&index) => Some(*y),
             _ => None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gallery_with_months() -> Gallery {
+        Gallery {
+            headers: vec![(0.0, "June 2026".into()), (300.0, "May 2026".into()), (900.0, "April 2026".into())],
+            ..Gallery::default()
+        }
+    }
+
+    #[test]
+    fn the_bubble_names_the_month_at_the_top_of_the_screen() {
+        let g = gallery_with_months();
+        assert_eq!(g.month_at(0.0), Some("June 2026"));
+        assert_eq!(g.month_at(200.0), Some("June 2026"));
+        // A heading counts once it is within a few pixels of the top.
+        assert_eq!(g.month_at(291.0), Some("June 2026"));
+        assert_eq!(g.month_at(293.0), Some("May 2026"));
+        assert_eq!(g.month_at(10_000.0), Some("April 2026"));
+        assert_eq!(g.month_at(-50.0), Some("June 2026"), "rubber-banding above the top still names the first month");
+    }
+
+    #[test]
+    fn an_empty_gallery_has_no_month() {
+        assert_eq!(Gallery::default().month_at(0.0), None);
     }
 }
