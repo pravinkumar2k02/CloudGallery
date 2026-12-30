@@ -296,13 +296,18 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
                         let item = &visible[index];
                         let response = ui.interact(rect, ui.scope_id().with(("cell", &item.id)), Sense::click());
                         paint_cell(ui, &painter, app, item, rect, response.hovered());
-                        if !app.thumbs.contains_key(&item.id) {
+                        if app.thumb_needed(&item.id) {
                             wanted.push(Arc::clone(item));
                         }
                         if response.clicked() {
                             opened = Some(index);
                         }
-                        response.on_hover_text(format!("{}\n{}", item.name(), util::full_date(item.taken_ms())));
+                        let mut hover = format!("{}\n{}", item.name(), util::full_date(item.taken_ms()));
+                        if let Some(note) = app.thumb_note(&item.id) {
+                            hover.push_str("\n\n");
+                            hover.push_str(&note);
+                        }
+                        response.on_hover_text(hover);
                     }
                 }
             }
@@ -334,10 +339,13 @@ fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<
             };
             egui::Image::new((texture.id(), vec2(w, h))).uv(uv).corner_radius(rounding).paint_at(ui, rect);
         }
-        Some(ThumbSlot::Missing) => {
+        Some(ThumbSlot::Missing { .. }) => {
             painter.text(rect.center(), Align2::CENTER_CENTER, "🖼", FontId::proportional(rect.width() * 0.3), style::DIM.gamma_multiply(0.5));
         }
-        Some(ThumbSlot::Loading) | None => {}
+        Some(ThumbSlot::Retry { .. }) => {
+            painter.text(rect.center(), Align2::CENTER_CENTER, "⟳", FontId::proportional(rect.width() * 0.3), style::DIM.gamma_multiply(0.5));
+        }
+        Some(ThumbSlot::Loading { .. }) | None => {}
     }
     if hovered {
         painter.rect_stroke(rect, rounding, Stroke::new(2.0, style::ACCENT), egui::StrokeKind::Inside);

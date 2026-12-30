@@ -12,6 +12,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
     let mut sign_out = false;
     let mut change_source = false;
     let mut clear_cache = false;
+    let mut retry_thumbs = false;
     let mut forget_key = false;
     egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(430.0).show(ctx, |ui| {
         ui.label(RichText::new("Source").strong());
@@ -45,9 +46,14 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 .small()
                 .color(style::DIM),
         );
-        if ui.button("Delete cached thumbnails").clicked() {
-            clear_cache = true;
-        }
+        ui.horizontal(|ui| {
+            if ui.button("Delete cached thumbnails").clicked() {
+                clear_cache = true;
+            }
+            if ui.button("Retry missing thumbnails").clicked() {
+                retry_thumbs = true;
+            }
+        });
         ui.separator();
         ui.label(RichText::new("About").strong());
         ui.label(format!("Cloud Gallery for Windows {}", env!("CARGO_PKG_VERSION")));
@@ -69,6 +75,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
         app.data.forget_vault_key();
         app.settings.remember_unlock = false;
         app.save_settings();
+    }
+    if retry_thumbs {
+        app.retry_failed_thumbs();
+        app.toast("Trying the missing thumbnails again", false);
     }
     if clear_cache {
         match app.data.clear_cache() {

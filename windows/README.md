@@ -49,6 +49,12 @@ doesn't list yet is discovered from the file itself and marked **NEW**.
 * Videos play with the codecs Windows has. H.264 works everywhere; **HEVC (H.265)** needs the
   free *HEVC Video Extensions* from the Microsoft Store. If a video can't be played the viewer
   says so and still offers *Save copy…*.
+* The pictures on the gallery cards are the small previews the phone stored inside each backed-up
+  file. The phone makes them on a best-effort basis, so an item can have none (a video whose
+  frame it couldn't grab, say); its card then shows a picture symbol, and pointing at it says
+  why. Opening the item still works. A preview that couldn't be *read* (Telegram busy, a
+  dropped connection) shows a circling arrow and is tried again a few times by itself;
+  *Settings → Retry missing thumbnails* tries every failed card again.
 * Face groups appear as *People* if the phone included them in its index (the phone setting
   *Include person names in the encrypted index*).
 

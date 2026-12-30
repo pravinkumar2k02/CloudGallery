@@ -3,7 +3,7 @@
 use crate::{
     config::{DataDir, Settings, SourceChoice},
     error::{AppError, Res},
-    jobs::{self, Event, Jobs},
+    jobs::{self, Event, Jobs, ThumbOutcome},
     library::{self, CatalogRef, Item, Library, Stage},
     secure::Dpapi,
     source::{FileEntry, Source},
@@ -106,13 +106,19 @@ pub struct Problem {
 
 /// Thumbnail state.
 pub enum ThumbSlot {
-    /// Being fetched.
-    Loading,
+    /// Being fetched; `failures` earlier attempts did not work.
+    Loading { failures: u32 },
     /// Ready to draw.
     Ready { texture: egui::TextureHandle, last_used: u64 },
-    /// No thumbnail exists or it could not be read.
-    Missing,
+    /// There is no usable thumbnail, and trying again would not change that. `reason` says why.
+    Missing { reason: String },
+    /// Reading it failed (Telegram was busy, the connection dropped...); it is tried again at `at`
+    /// while the card is on screen.
+    Retry { reason: String, failures: u32, at: Instant },
 }
+
+/// Thumbnails that failed to read are tried again this many times, with growing pauses.
+const MAX_THUMB_RETRIES: u32 = 4;
 
 /// A short message shown at the bottom.
 pub struct Toast {
@@ -588,14 +594,41 @@ impl App {
             if self.thumbs_in_flight >= MAX_THUMBS_IN_FLIGHT {
                 break;
             }
-            if self.thumbs.contains_key(&item.id) {
+            if !self.thumb_needed(&item.id) {
                 continue;
             }
-            self.thumbs.insert(item.id.clone(), ThumbSlot::Loading);
+            let failures = match self.thumbs.get(&item.id) {
+                Some(ThumbSlot::Retry { failures, .. }) => *failures,
+                _ => 0,
+            };
+            self.thumbs.insert(item.id.clone(), ThumbSlot::Loading { failures });
             self.thumbs_in_flight += 1;
             let (source, item, vault, cache) = (source.clone(), Arc::clone(item), library.vault.clone(), self.thumb_cache.clone());
             self.jobs.blocking(move |jobs| jobs::load_thumbnail(jobs, &source, &item, &vault, cache.as_ref()));
         }
+    }
+
+    /// Whether the thumbnail of `id` should be requested now: never tried, or a retry that is due.
+    pub fn thumb_needed(&self, id: &str) -> bool {
+        match self.thumbs.get(id) {
+            None => true,
+            Some(ThumbSlot::Retry { at, .. }) => Instant::now() >= *at,
+            _ => false,
+        }
+    }
+
+    /// A sentence about why `id` has no picture, for the tooltip; `None` when it has one or is loading.
+    pub fn thumb_note(&self, id: &str) -> Option<String> {
+        match self.thumbs.get(id)? {
+            ThumbSlot::Missing { reason } => Some(reason.clone()),
+            ThumbSlot::Retry { reason, .. } => Some(format!("The preview could not be read yet ({reason}). Trying again.")),
+            _ => None,
+        }
+    }
+
+    /// Forgets thumbnails that failed, so the visible ones are requested afresh.
+    pub fn retry_failed_thumbs(&mut self) {
+        self.thumbs.retain(|_, slot| matches!(slot, ThumbSlot::Ready { .. } | ThumbSlot::Loading { .. }));
     }
 
     fn evict_thumbs(&mut self) {
@@ -698,14 +731,25 @@ impl App {
                 }
             }
             Event::Library(result) => self.on_library(result),
-            Event::Thumb { id, image } => {
+            Event::Thumb { id, outcome } => {
                 self.thumbs_in_flight = self.thumbs_in_flight.saturating_sub(1);
-                let slot = match image {
-                    Some(image) => ThumbSlot::Ready {
+                let earlier = match self.thumbs.get(&id) {
+                    Some(ThumbSlot::Loading { failures }) => *failures,
+                    _ => 0,
+                };
+                let slot = match outcome {
+                    ThumbOutcome::Ready(image) => ThumbSlot::Ready {
                         texture: ctx.load_texture(format!("thumb-{id}"), image, egui::TextureOptions::LINEAR),
                         last_used: self.frame,
                     },
-                    None => ThumbSlot::Missing,
+                    ThumbOutcome::Final(reason) => ThumbSlot::Missing { reason },
+                    ThumbOutcome::Retry(reason) if earlier < MAX_THUMB_RETRIES => {
+                        // 3 s, 9 s, 27 s, 81 s: long enough for Telegram to calm down.
+                        let pause = Duration::from_secs(3 * 3u64.pow(earlier));
+                        ctx.request_repaint_after(pause);
+                        ThumbSlot::Retry { reason, failures: earlier + 1, at: Instant::now() + pause }
+                    }
+                    ThumbOutcome::Retry(reason) => ThumbSlot::Missing { reason: format!("Could not be read from the backup: {reason}") },
                 };
                 self.thumbs.insert(id, slot);
             }

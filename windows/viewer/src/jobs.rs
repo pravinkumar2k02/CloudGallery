@@ -45,12 +45,12 @@ pub enum Event {
     LibraryStage(Stage),
     /// The library is ready.
     Library(Res<Library>),
-    /// A thumbnail is decoded.
+    /// A thumbnail has been looked up.
     Thumb {
         /// Item id.
         id: String,
-        /// The picture, if there is one.
-        image: Option<ColorImage>,
+        /// What came of it.
+        outcome: ThumbOutcome,
     },
     /// A full picture is decoded.
     Picture {
@@ -119,21 +119,48 @@ pub fn open_object(source: &Source, item: &Item, vault: &VaultKey, handle: &Hand
     Ok(Arc::new(ObjectReader::open(parts, vault)?))
 }
 
+/// The result of looking for one thumbnail.
+pub enum ThumbOutcome {
+    /// A picture to draw.
+    Ready(ColorImage),
+    /// There is none, and asking again will not change that.
+    Final(String),
+    /// It could not be read this time; worth another try.
+    Retry(String),
+}
+
+/// Reads the embedded preview from the first bytes of the first part: `None` if the file has none.
+fn read_preview(jobs: &Jobs, source: &Source, item: &Item, vault: &VaultKey) -> Res<Option<Vec<u8>>> {
+    let part = item.parts.first().ok_or_else(|| AppError::msg("the item has no file"))?;
+    let file = source.open(part, Purpose::Header, &jobs.handle())?;
+    let prefix = read_prefix(file.as_ref())?;
+    Ok(describe_prefix(&prefix, vault)?.preview_jpeg())
+}
+
+fn decode_preview(jpeg: &[u8]) -> ThumbOutcome {
+    match images::decode_thumbnail(jpeg) {
+        Ok(image) => ThumbOutcome::Ready(image),
+        Err(error) => ThumbOutcome::Final(format!("The preview stored in the backup could not be decoded ({error}).")),
+    }
+}
+
 /// Loads the thumbnail of `item`, from the disk cache or from the first bytes of its first part.
 pub fn load_thumbnail(jobs: &Jobs, source: &Source, item: &Arc<Item>, vault: &VaultKey, cache: Option<&Arc<ThumbCache>>) {
     let id = item.id.clone();
-    let jpeg = cache.and_then(|c| c.get(&id)).or_else(|| {
-        let part = item.parts.first()?;
-        let file = source.open(part, Purpose::Header, &jobs.handle()).ok()?;
-        let prefix = read_prefix(file.as_ref()).ok()?;
-        let jpeg = describe_prefix(&prefix, vault).ok()?.preview_jpeg()?;
-        if let Some(cache) = cache {
-            cache.put(&id, &jpeg);
-        }
-        Some(jpeg)
-    });
-    let image = jpeg.and_then(|bytes| images::decode_thumbnail(&bytes).ok());
-    jobs.send(Event::Thumb { id, image });
+    let outcome = match cache.and_then(|c| c.get(&id)) {
+        Some(jpeg) => decode_preview(&jpeg),
+        None => match read_preview(jobs, source, item, vault) {
+            Ok(Some(jpeg)) => {
+                if let Some(cache) = cache {
+                    cache.put(&id, &jpeg);
+                }
+                decode_preview(&jpeg)
+            }
+            Ok(None) => ThumbOutcome::Final("The backup holds no preview picture for this item (the phone may not have been able to make one). Open it to see it.".into()),
+            Err(error) => ThumbOutcome::Retry(error.to_string()),
+        },
+    };
+    jobs.send(Event::Thumb { id, outcome });
 }
 
 /// Downloads, verifies and decodes a full picture.

@@ -394,8 +394,8 @@ Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist a
 
 For **1.9.0** (the Windows viewer and in-app updates), all 362 Kotlin JVM tests pass (app 232,
 `core-common` 82, `core-crypto` 48, 2 skipped as before), Android lint is clean, and the signed
-release APK carries the same certificate as earlier releases. The Rust workspace's 47 tests pass
-(`ptg-core` 25, of which 15 read files the Kotlin code wrote; `ptg-telegram` 4; viewer 18) and
+release APK carries the same certificate as earlier releases. The Rust workspace's 49 tests pass
+(`ptg-core` 25, of which 15 read files the Kotlin code wrote; `ptg-telegram` 4; viewer 20) and
 `cargo clippy` is clean. The Windows program was run on Windows 11: the sample vault opened with
 its passphrase, thumbnails, the viewer and a sample video; clips with 90, 180 and 270 degree phone
 rotation were checked with the player run without a window; and the portable zip started from an
