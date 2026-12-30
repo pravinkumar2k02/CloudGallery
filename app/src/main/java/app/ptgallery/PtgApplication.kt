@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import app.ptgallery.backup.work.BackupNotifications
+import app.ptgallery.sync.NewUploadsScheduler
 import app.ptgallery.update.UpdateNotifications
 import app.ptgallery.update.UpdateScheduler
 import coil.ImageLoader
@@ -22,6 +23,7 @@ class PtgApplication : Application(), Configuration.Provider, ImageLoaderFactory
     @Inject lateinit var notifications: BackupNotifications
     @Inject lateinit var updateNotifications: UpdateNotifications
     @Inject lateinit var updateScheduler: UpdateScheduler
+    @Inject lateinit var newUploadsScheduler: NewUploadsScheduler
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder().setWorkerFactory(workerFactory).setMinimumLoggingLevel(Log.ERROR).build()
@@ -32,6 +34,7 @@ class PtgApplication : Application(), Configuration.Provider, ImageLoaderFactory
         updateNotifications.createChannel()
         coordinator.start()
         updateScheduler.start()
+        newUploadsScheduler.start()
     }
 
     /** Thumbnails and decrypted previews are cached in memory only, never written to disk. */

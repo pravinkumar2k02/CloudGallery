@@ -83,6 +83,14 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   backed up* and *Unrecoverable*, offering only actions that can succeed. You can cancel it at
   any point, resume it later, or start again. It never marks an unchecked item as missing.
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
+* **Files added from the PC** are listed by themselves. The Windows viewer's upload sends encrypted
+  parts only, no index. While the app is open (and, if backup may run with the app closed, every
+  six hours) the phone reads the chat messages newer than its last look, opens one part of each
+  file it doesn't know with its own key, adds those whose parts are all there, and puts them into
+  the next index it publishes. A file whose parts are still arriving is waited for; another
+  backup's files, deleted files and damaged ones are left alone. The switch is *Find files added
+  from the PC* under *Network, battery and storage → Automatic backup* (on by default); with it
+  off, *Recovery scan* still finds them.
 * **Video player:** full screen, with play/pause in the middle between 10-second buttons.
   Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. Swipe up or
   down on the left half for brightness and on the right half for volume. The *aspect ratio*
@@ -109,8 +117,8 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
 * **Windows viewer** ([windows/](windows/README.md)): a portable Rust program that opens the same
   backup on a PC with the same passphrase or recovery key, straight from Telegram or from a
   folder of `.ptg` files. You can select many pictures and save verified copies at once, and add
-  pictures and videos from the PC to the backup (the phone lists them after *Restore → Recovery
-  scan*). It never changes or deletes what is already in the backup.
+  pictures and videos from the PC to the backup (the phone lists them by itself; see *Find files
+  added from the PC* in its settings). It never changes or deletes what is already in the backup.
 
 ## Requirements
 
@@ -396,20 +404,32 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-**After 1.9.0 (on `main`, not yet released):** the Windows viewer gained multi-select saving and
-uploading pictures and videos from the PC. The Rust workspace's 93 tests pass (`ptg-core` 33,
-`ptg-telegram` 9, viewer 51; one more `ptg-core` test is `#[ignore]`d because it regenerates
-fixtures) and `cargo clippy --workspace --all-targets` is clean. The Android code was not changed;
-one Kotlin test was added (`RustWrittenFixtureTest`): the phone's own reader opens and fully
-decrypts the `.ptg` parts the Rust writer produced, including multi-part and empty files. That
-module's 49 tests pass (2 skipped as before); the app and `core-common` tests were not re-run.
+**After 1.9.0 (on `main`, not yet released):** the Windows viewer gained multi-select saving,
+uploading pictures and videos from the PC, a month bubble on its fast-scroll handle, waiting out
+Telegram's "wait N seconds" limit instead of stopping with an error, and a more interactive
+toolbar (Upload menu, Select count, Settings, thumbnail size with Ctrl + mouse wheel); the phone
+app gained *Find files added from the PC*. The Rust workspace's 105 tests pass (`ptg-core` 33,
+`ptg-telegram` 15, viewer 57; one more `ptg-core` test is `#[ignore]`d because it regenerates
+fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 243 JVM tests
+pass (11 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
+the Windows program's own writer produced (the checked-in fixtures) are listed and match their
+recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
+for a flood wait or a lost connection and carries on, and another backup's files are left alone);
+`assembleDebug` builds, which checks the dependency wiring, and Android lint has no errors (two
+warnings in files this change did not touch). Earlier in this round `core-crypto`'s 49 tests
+passed (2 skipped as before) with `RustWrittenFixtureTest`, in which the phone's own reader opens
+and fully decrypts the `.ptg` parts the Rust writer produced, including multi-part and empty
+files; `core-common` was not changed and was not re-run.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
-check them byte for byte), and
-uploading pictures and a video to a *folder* showed them in the gallery, skipped a duplicate, and
-Cancel, and closing the window mid-upload, both left the folder exactly as it was. **Not done:**
-uploading to a real Telegram chat (the sending code is tested for retry and flood-wait decisions
-only), and the phone's *Recovery scan* importing PC-uploaded parts on a real phone; the Kotlin
-tests prove it can read them, not that the scan screen picks them up.
+check them byte for byte); uploading pictures and a video to a *folder* showed them in the
+gallery, skipped a duplicate, and Cancel, and closing the window mid-upload, both left the folder
+exactly as it was; the toolbar was checked by screenshot at a wide, the default and a narrow
+window (labels, the Upload menu, the Select count, the upload progress on its button, the size
+buttons, Ctrl + mouse wheel zoom, Ctrl+, for Settings). **Not done:** uploading to a real Telegram
+chat, and the wait for Telegram's limit against the real service (the retry rules are unit
+tested, and the loading screen's wait note was not seen with a real limit), and the phone
+listing PC uploads on a real phone (the tests use a fake Telegram; the parts come from the
+phone's own code or from the Windows writer's fixtures, not from a real upload through Telegram).
 
 For **1.9.0** (the Windows viewer and in-app updates), all 362 Kotlin JVM tests pass (app 232,
 `core-common` 82, `core-crypto` 48, 2 skipped as before), Android lint is clean, and the signed

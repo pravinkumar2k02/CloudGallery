@@ -17,6 +17,7 @@ import app.ptgallery.common.telegram.TelegramGateway
 import app.ptgallery.crypto.Catalog
 import app.ptgallery.crypto.CatalogAlbum
 import app.ptgallery.crypto.CatalogObject
+import app.ptgallery.crypto.CatalogPart
 import app.ptgallery.crypto.ContainerHeader
 import app.ptgallery.crypto.ContainerReader
 import app.ptgallery.crypto.ContainerType
@@ -49,6 +50,15 @@ data class ImportResult(val listed: Int, val added: List<String>)
 
 /** The authenticated description stored at the start of every uploaded part. */
 class PartDescription(val header: ContainerHeader, val backup: CatalogObject)
+
+/** A backup read from the start of one of its parts. */
+sealed interface RebuiltObject {
+    /** Every part is in the chat: [entry] is the index entry with those parts filled in. */
+    class Complete(val header: ContainerHeader, val entry: CatalogObject, val described: CatalogObject) : RebuiltObject
+
+    /** Some parts are not (yet) in the chat: [present] of [needed] are there. */
+    class Incomplete(val header: ContainerHeader, val present: Int, val needed: Int) : RebuiltObject
+}
 
 /** Keys opened during one run, so that each passphrase derivation happens once. */
 class VaultCache : AutoCloseable {
@@ -177,6 +187,39 @@ class RemoteCatalogService(
             throw AppException(AppError.CorruptedData)
         }
         return PartDescription(sealed.header, described)
+    }
+
+    /**
+     * Rebuilds the index entry of [objectId] from the parts of it found in the chat, reading only the
+     * start of one part. The ciphertext hash of a part is unknown this way; authenticated decryption
+     * still checks the content when it is opened.
+     *
+     * @throws AppException CorruptedData and the like for a part that is not what its name says,
+     * VaultLocked or WrongRecoverySecret when [vaultOf] cannot open it.
+     */
+    suspend fun rebuildFromParts(
+        objectId: String,
+        documents: Map<Int, RemoteDocument>,
+        vaultOf: (ContainerHeader) -> VaultKey,
+    ): RebuiltObject {
+        val sample = documents[0] ?: documents.values.first()
+        val description = describePart(sample, vaultOf = vaultOf)
+        val header = description.header
+        if (header.objectId.toHex() != objectId) throw AppException(AppError.CorruptedData)
+        if ((0 until header.partCount).any { it !in documents }) {
+            return RebuiltObject.Incomplete(header, documents.keys.count { it in 0 until header.partCount }, header.partCount)
+        }
+        val entry = description.backup.copy(
+            preview = null,
+            parts = (0 until header.partCount).map { index ->
+                val document = documents.getValue(index)
+                CatalogPart(
+                    index, document.chatId, document.messageId, document.remoteFileId, document.uniqueId,
+                    document.fileName, document.sizeBytes, "",
+                )
+            },
+        )
+        return RebuiltObject.Complete(header, entry, description.backup)
     }
 
     /** Records a verified index so it can be used as the base of the next one. */

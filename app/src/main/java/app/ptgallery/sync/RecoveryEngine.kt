@@ -24,7 +24,6 @@ import app.ptgallery.common.recovery.RepairAction
 import app.ptgallery.common.telegram.RemoteDocument
 import app.ptgallery.common.telegram.RemoteNaming
 import app.ptgallery.common.telegram.TelegramGateway
-import app.ptgallery.crypto.CatalogPart
 import app.ptgallery.data.db.BackupObjectEntity
 import app.ptgallery.data.db.LocalMediaEntity
 import app.ptgallery.data.db.PtgDatabase
@@ -40,6 +39,7 @@ import app.ptgallery.data.network.NetworkStatusProvider
 import app.ptgallery.data.settings.DuplicatePolicy
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.preview.ThumbnailStore
+import app.ptgallery.restore.RebuiltObject
 import app.ptgallery.restore.RemoteCatalogService
 import app.ptgallery.restore.RestoreEngine
 import app.ptgallery.restore.VaultCache
@@ -167,31 +167,18 @@ class RecoveryEngine(
     private suspend fun Run.discoverOne(objectId: String, documents: Map<Int, RemoteDocument>, cache: VaultCache) {
         var deviceBoundHeader = false
         try {
-            val sample = documents[0] ?: documents.values.first()
-            val description = catalogs.describePart(sample) { header ->
+            val rebuilt = catalogs.rebuildFromParts(objectId, documents) { header ->
                 deviceBoundHeader = header.keySlots.isEmpty()
                 catalogs.vaultFor(header, secret, cache)
             }
-            val header = description.header
-            if (header.objectId.toHex() != objectId) throw AppException(AppError.CorruptedData)
-            if ((0 until header.partCount).any { it !in documents }) {
+            if (rebuilt !is RebuiltObject.Complete) {
                 summarize { it.copy(incomplete = it.incomplete + 1) }
                 return
             }
-            val rebuilt = description.backup.copy(
-                preview = null,
-                parts = (0 until header.partCount).map { index ->
-                    val document = documents.getValue(index)
-                    // The ciphertext hash is unknown; authenticated decryption still verifies content.
-                    CatalogPart(
-                        index, document.chatId, document.messageId, document.remoteFileId, document.uniqueId,
-                        document.fileName, document.sizeBytes, "",
-                    )
-                },
-            )
             checkpoint()
-            if (catalogs.importDiscovered(rebuilt, header.vaultId.toHex(), rebuilt.parts.first().chatId)) {
-                description.backup.preview?.decode()?.let { thumbnails.put(objectId, it) }
+            val entry = rebuilt.entry
+            if (catalogs.importDiscovered(entry, rebuilt.header.vaultId.toHex(), entry.parts.first().chatId)) {
+                rebuilt.described.preview?.decode()?.let { thumbnails.put(objectId, it) }
                 summarize { it.copy(discovered = it.discovered + objectId) }
             }
         } catch (e: AppException) {

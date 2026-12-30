@@ -30,6 +30,7 @@ import app.ptgallery.preview.AndroidThumbnailMaker
 import app.ptgallery.preview.PreviewLoader
 import app.ptgallery.preview.ThumbnailMaker
 import app.ptgallery.preview.ThumbnailStore
+import app.ptgallery.sync.NewUploadsFinder
 import app.ptgallery.sync.PendingSecrets
 import app.ptgallery.sync.RecoveryEngine
 import app.ptgallery.sync.RemoteTaskControl
@@ -366,6 +367,23 @@ object AppModule {
     ) = RecoveryEngine(
         database, repository, gateway, catalogs, restore, network, settings, leases, secrets, media, scanner,
         maintenance, thumbnails, clock::now,
+    )
+
+    @Provides @Singleton
+    fun newUploadsFinder(
+        database: PtgDatabase,
+        gateway: TelegramGateway,
+        catalogs: RemoteCatalogService,
+        restore: RestoreEngine,
+        network: NetworkStatusProvider,
+        settings: SettingsStore,
+        leases: NetworkLeases,
+        thumbnails: ThumbnailStore,
+        engine: Lazy<BackupEngine>,
+        clock: Clock,
+    ) = NewUploadsFinder(
+        database, gateway, catalogs, restore, network, settings, leases, thumbnails, clock::now,
+        uploading = { engine.get().isRunning.value },
     )
 
     @Provides @Singleton

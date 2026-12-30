@@ -108,6 +108,12 @@ data class AppSettings(
     val duplicatePolicy: DuplicatePolicy = DuplicatePolicy.SKIP,
     val removeLocationOnExport: Boolean = false,
 
+    /**
+     * Look in the backup chat for files that were added from elsewhere (the Windows program's
+     * upload) and list them without a recovery scan. On unless the user turns it off.
+     */
+    val findNewUploads: Boolean = true,
+
     // Operational state
     val telegramWasAuthorized: Boolean = false,
     val floodWaitUntilMs: Long = 0,
@@ -119,6 +125,10 @@ data class AppSettings(
     val catalogDirty: Boolean = false,
     /** Largest upload part, lowered if Telegram rejects a size. 0 = default. */
     val partSizeCapBytes: Long = 0,
+    /** The chat, and the newest message in it, that the look for new uploads has already covered. */
+    val uploadsSeenChatId: Long = 0,
+    val uploadsSeenMessageId: Long = 0,
+    val lastUploadsCheckMs: Long = 0,
 
     /** Look for a new app version about once a day (off until the user asks for it). */
     val updateCheckEnabled: Boolean = false,
