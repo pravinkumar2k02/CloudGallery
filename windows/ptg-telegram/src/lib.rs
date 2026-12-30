@@ -22,10 +22,19 @@ use grammers_session::{
 };
 use ptg_core::naming::{self, Parsed};
 use std::{
+    collections::VecDeque,
     path::Path,
     sync::{Arc, Mutex},
 };
-use tokio::{runtime::Handle, task::JoinHandle};
+use tokio::{
+    runtime::Handle,
+    task::{JoinHandle, JoinSet},
+};
+
+/// Messages asked for in one request; Telegram allows at most 100.
+const LOOKUP_BATCH: usize = 100;
+/// Lookup requests in flight at once. Few enough not to upset Telegram's flood limits.
+const LOOKUP_IN_PARALLEL: usize = 4;
 
 /// Everything that can go wrong while talking to Telegram, in words fit for the user.
 #[derive(Debug, thiserror::Error)]
@@ -320,7 +329,16 @@ impl TelegramClient {
     ///
     /// Ids may be TDLib ids (server id shifted left by 20 bits, as the Android app stores them) or
     /// plain server ids. Deleted or unrelated messages are skipped silently.
-    pub async fn fetch_files(&self, chat: i64, message_ids: &[i64]) -> Result<Vec<RemoteFile>, TgError> {
+    ///
+    /// Telegram answers at most 100 messages per request, so a big backup needs many requests. A
+    /// few run at once, and `progress(done, total)` is called as each one finishes (in ids, not
+    /// files) so the caller can show that something is happening.
+    pub async fn fetch_files(
+        &self,
+        chat: i64,
+        message_ids: &[i64],
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Vec<RemoteFile>, TgError> {
         let peer = self.peer_ref(chat).await?;
         let mut ids: Vec<i32> = message_ids
             .iter()
@@ -331,9 +349,26 @@ impl TelegramClient {
             .collect();
         ids.sort_unstable();
         ids.dedup();
+        let total = ids.len();
         let mut files = Vec::new();
-        for batch in ids.chunks(100) {
-            let messages = self.client.get_messages_by_id(peer, batch).await?;
+        let mut waiting: VecDeque<Vec<i32>> = ids.chunks(LOOKUP_BATCH).map(<[i32]>::to_vec).collect();
+        let mut running = JoinSet::new();
+        let mut done = 0usize;
+        progress(0, total);
+        loop {
+            while running.len() < LOOKUP_IN_PARALLEL
+                && let Some(batch) = waiting.pop_front()
+            {
+                let client = self.client.clone();
+                running.spawn(async move {
+                    let messages = client.get_messages_by_id(peer, &batch).await?;
+                    Ok::<_, grammers_client::InvocationError>((batch.len(), messages))
+                });
+            }
+            let Some(finished) = running.join_next().await else { break };
+            let (count, messages) = finished.map_err(|e| TgError::Other(format!("lookup task failed: {e}")))??;
+            done += count;
+            progress(done, total);
             for message in messages.into_iter().flatten() {
                 if let Some(Media::Document(document)) = message.media()
                     && let Some(name) = document.name()

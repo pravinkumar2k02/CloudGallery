@@ -692,7 +692,7 @@ impl App {
                 if let Screen::Busy(busy) = &mut self.screen {
                     busy.detail = match stage {
                         Stage::ReadingCatalog => "Decrypting the catalog…".into(),
-                        Stage::Locating { done, total } => format!("Locating {total} files ({done} done)…"),
+                        Stage::Locating { done, total } => format!("Locating {total} files ({done} done)… A big backup can take a few minutes."),
                         Stage::CheckingNewUploads { done, total } => format!("Checking {total} new uploads ({done} done)…"),
                     };
                 }

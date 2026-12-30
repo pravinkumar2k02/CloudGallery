@@ -122,12 +122,20 @@ impl Source {
     }
 
     /// Finds the files for catalog entries that a quick scan did not reach (Telegram only).
-    pub async fn fetch_listed(&self, parts: &[&CatalogPart]) -> Res<Vec<FileEntry>> {
+    ///
+    /// `progress(done, total)` counts parts and is called as the lookups finish.
+    pub async fn fetch_listed(&self, parts: &[&CatalogPart], mut progress: impl FnMut(usize, usize)) -> Res<Vec<FileEntry>> {
         match self {
             Self::Folder(_) => Ok(Vec::new()),
             Self::Telegram { client, chat } => {
                 let ids: Vec<i64> = parts.iter().map(|p| p.message_id).collect();
-                let files = client.fetch_files(*chat, &ids).await?;
+                let files = client
+                    .fetch_files(*chat, &ids, |done, total| {
+                        // The lookups are by message; report them as parts so the count matches the label.
+                        let scaled = (parts.len() * done).checked_div(total).unwrap_or(parts.len());
+                        progress(scaled, parts.len());
+                    })
+                    .await?;
                 Ok(files.into_iter().map(FileEntry::from_remote).collect())
             }
         }

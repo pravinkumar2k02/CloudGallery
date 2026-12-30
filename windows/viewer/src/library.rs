@@ -200,7 +200,7 @@ pub fn load_library(
         .collect();
     if !absent.is_empty() {
         progress(Stage::Locating { done: 0, total: absent.len() });
-        let found = handle.block_on(source.fetch_listed(&absent))?;
+        let found = handle.block_on(source.fetch_listed(&absent, |done, total| progress(Stage::Locating { done, total })))?;
         progress(Stage::Locating { done: absent.len(), total: absent.len() });
         files.extend(found);
     }
