@@ -32,6 +32,13 @@ fn is_digits(text: &str, max_len: usize) -> bool {
     (1..=max_len).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// `ptg_<objectId>_<partIndex>_<attempt>.ptg`, the name of one uploaded part. `attempt` is 16
+/// random hex digits, so a name identifies one exact ciphertext.
+pub fn media_file_name(object_id: &str, part_index: u32, attempt: &str) -> String {
+    debug_assert!(is_lower_hex(object_id, 32) && is_lower_hex(attempt, 16));
+    format!("ptg_{object_id}_{part_index}_{attempt}.ptg")
+}
+
 /// Recognises a file name written by the Android app.
 pub fn parse(file_name: &str) -> Option<Parsed> {
     let stem = file_name.strip_suffix(".ptg")?;

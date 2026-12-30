@@ -42,6 +42,23 @@ pub fn thumbnail_jpeg(image: &ColorImage, side: u32) -> Res<Vec<u8>> {
     Ok(out)
 }
 
+/// Sizes tried for the picture kept inside a backup, largest first.
+const PREVIEW_SIDES: [u32; 6] = [256, 224, 192, 160, 128, 96];
+
+/// A thumbnail small enough to be stored with the first part of a backup (as the phone does), or
+/// `None` if no size gets the JPEG under the limit.
+pub fn embedded_preview(image: &ColorImage) -> Option<ptg_core::catalog::EmbeddedPreview> {
+    for side in PREVIEW_SIDES {
+        let jpeg = thumbnail_jpeg(image, side).ok()?;
+        if jpeg.len() > ptg_core::catalog::EmbeddedPreview::MAX_JPEG_BYTES {
+            continue;
+        }
+        let [width, height] = decode_thumbnail(&jpeg).ok()?.resolution();
+        return ptg_core::catalog::EmbeddedPreview::of(&jpeg, u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+    }
+    None
+}
+
 /// Decodes a small JPEG thumbnail.
 pub fn decode_thumbnail(jpeg: &[u8]) -> Res<ColorImage> {
     let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
@@ -104,6 +121,25 @@ mod tests {
         let tiny = ColorImage::new([40, 20], vec![eframe::egui::Color32::GRAY; 800]);
         assert_eq!(decode_thumbnail(&thumbnail_jpeg(&tiny, THUMBNAIL_SIDE).unwrap()).unwrap().resolution(), [40, 20]);
         assert!(thumbnail_jpeg(&ColorImage::new([0, 0], vec![]), THUMBNAIL_SIDE).is_err());
+    }
+
+    #[test]
+    fn a_backup_preview_fits_the_limit_even_for_a_noisy_picture() {
+        // Random-looking pixels compress badly: the preview must still be made small enough.
+        let mut state = 12345u32;
+        let pixels: Vec<eframe::egui::Color32> = (0..800 * 600)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                eframe::egui::Color32::from_rgb((state >> 8) as u8, (state >> 16) as u8, (state >> 24) as u8)
+            })
+            .collect();
+        let preview = embedded_preview(&ColorImage::new([800, 600], pixels)).expect("some size fits");
+        let jpeg = preview.decode().expect("a valid JPEG within the limit");
+        assert!(jpeg.len() <= ptg_core::catalog::EmbeddedPreview::MAX_JPEG_BYTES);
+        let shown = decode_thumbnail(&jpeg).unwrap().resolution();
+        assert_eq!([preview.width as usize, preview.height as usize], shown, "the stored size is the real size");
+        assert!(shown[0] > shown[1], "aspect ratio kept");
+        assert!(embedded_preview(&ColorImage::new([0, 0], vec![])).is_none());
     }
 
     #[test]

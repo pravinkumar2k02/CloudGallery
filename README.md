@@ -108,7 +108,9 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   this app to install updates. Debug builds can check but not install.
 * **Windows viewer** ([windows/](windows/README.md)): a portable Rust program that opens the same
   backup on a PC with the same passphrase or recovery key, straight from Telegram or from a
-  folder of `.ptg` files. It only reads.
+  folder of `.ptg` files. You can select many pictures and save verified copies at once, and add
+  pictures and videos from the PC to the backup (the phone lists them after *Restore → Recovery
+  scan*). It never changes or deletes what is already in the backup.
 
 ## Requirements
 
@@ -214,8 +216,9 @@ app          (Android)
   update/    the in-app updater: GitHub release client, APK verification, PackageInstaller
   di/        Hilt; di/TelegramVariant differs between debug and release
 windows/     (Rust)       the Windows viewer; its own workspace, see windows/README.md
-  ptg-core      the .ptg format again, in Rust, tested against files the Kotlin code wrote
-  ptg-telegram  reads the backup chat over MTProto
+  ptg-core      the .ptg format again, in Rust (reader and part writer), tested against files
+                the Kotlin code wrote, and the phone's code reads the files it writes
+  ptg-telegram  reads the backup chat over MTProto and sends parts to it
   viewer        egui application, Media Foundation video player, DPAPI storage
 ```
 
@@ -223,7 +226,8 @@ The Android app is deliberately **not** written in Rust: it depends on Jetpack C
 SQLCipher, ML Kit, Media3, WorkManager, the Keystore, biometrics and MediaStore, none of which
 has a Rust equivalent, so a rewrite could not keep every feature and would risk real backups.
 The format code exists in both languages, and the fixtures in `windows/ptg-core/tests/fixtures`
-(written by `InteropFixtureTest`) make each side check the other.
+(written by `InteropFixtureTest`, and by the Rust writer in `rust-written/`, read back by
+`RustWrittenFixtureTest`) make each side check the other.
 
 Feature modules were not split further. For one app module, the package boundaries above
 give the same separation with a simpler build. Platform services sit behind interfaces
@@ -391,6 +395,21 @@ switch. Android Data Saver is respected.
 
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
+
+**After 1.9.0 (on `main`, not yet released):** the Windows viewer gained multi-select saving and
+uploading pictures and videos from the PC. The Rust workspace's 91 tests pass (`ptg-core` 33,
+`ptg-telegram` 9, viewer 49; one more `ptg-core` test is `#[ignore]`d because it regenerates
+fixtures) and `cargo clippy --workspace --all-targets` is clean. The Android code was not changed;
+one Kotlin test was added (`RustWrittenFixtureTest`): the phone's own reader opens and fully
+decrypts the `.ptg` parts the Rust writer produced, including multi-part and empty files. That
+module's 49 tests pass (2 skipped as before); the app and `core-common` tests were not re-run.
+Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
+check them byte for byte), and
+uploading pictures and a video to a *folder* showed them in the gallery, skipped a duplicate, and
+Cancel, and closing the window mid-upload, both left the folder exactly as it was. **Not done:**
+uploading to a real Telegram chat (the sending code is tested for retry and flood-wait decisions
+only), and the phone's *Recovery scan* importing PC-uploaded parts on a real phone; the Kotlin
+tests prove it can read them, not that the scan screen picks them up.
 
 For **1.9.0** (the Windows viewer and in-app updates), all 362 Kotlin JVM tests pass (app 232,
 `core-common` 82, `core-crypto` 48, 2 skipped as before), Android lint is clean, and the signed

@@ -21,6 +21,12 @@ pub enum PtgError {
     /// The encrypted index failed its checks.
     #[error("the backup index is damaged")]
     CatalogCorrupted,
+    /// The file being backed up changed (or ended early) while it was being encrypted.
+    #[error("the file changed while it was being read")]
+    SourceChanged,
+    /// The caller asked to stop.
+    #[error("stopped")]
+    Cancelled,
     /// A file or stream could not be read.
     #[error("input/output error: {0}")]
     Io(#[from] std::io::Error),

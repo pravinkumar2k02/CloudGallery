@@ -9,13 +9,18 @@ use crate::{
     source::{FileEntry, Source},
     thumbs::ThumbCache,
     ui::{gallery::Gallery, viewer::Viewer},
+    upload::{self, Candidate, FolderSink, PartSink, TelegramSink},
 };
 use eframe::egui;
 use ptg_core::{PtgError, RecoverySecret, VaultKey, container::SealedHeader, hex::to_hex, recovery_key, vault::unlock};
 use ptg_telegram::{ApiCredentials, Chat, LoginStep, ScanProgress, TelegramClient};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, mpsc::{self, Receiver}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant},
 };
 
@@ -129,6 +134,41 @@ const GENERATING_STALE_FRAMES: u64 = 90;
 /// Thumbnails that failed to read are tried again this many times, with growing pauses.
 const MAX_THUMB_RETRIES: u32 = 4;
 
+/// A batch of copies being saved.
+pub struct SaveBatch {
+    /// Items finished.
+    pub done: usize,
+    /// Items in the batch.
+    pub total: usize,
+    /// The item being saved now.
+    pub current: String,
+    /// Set to stop the batch.
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// An upload from this PC that is running.
+pub struct UploadBatch {
+    /// Set to stop; the file being sent is taken back.
+    pub cancel: Arc<AtomicBool>,
+    /// Files in the batch.
+    pub files: usize,
+    /// The latest report from the worker (none until it starts).
+    pub progress: Option<upload::Progress>,
+    /// When it started, for the speed shown.
+    pub started: Instant,
+}
+
+/// Files chosen for upload, shown for confirmation before anything is sent.
+#[derive(Default)]
+pub struct UploadDraft {
+    /// What will be uploaded.
+    pub files: Vec<Candidate>,
+    /// What was chosen but cannot be uploaded, with the reason.
+    pub rejected: Vec<(String, String)>,
+    /// Album the pictures are put in on the phone; empty for none.
+    pub album: String,
+}
+
 /// A short message shown at the bottom.
 pub struct Toast {
     pub text: String,
@@ -159,6 +199,16 @@ pub struct App {
     pub gallery: Gallery,
     pub viewer: Option<Viewer>,
     pub toasts: Vec<Toast>,
+    /// A batch save that is running.
+    pub saving: Option<SaveBatch>,
+    /// What the last batch save did, until the user closes the note about it.
+    pub save_report: Option<jobs::SaveReport>,
+    /// An upload from this PC that is running.
+    pub uploading: Option<UploadBatch>,
+    /// Files waiting for the user to confirm the upload.
+    pub upload_draft: Option<UploadDraft>,
+    /// What the last upload did, until the user closes the note about it.
+    pub upload_report: Option<upload::Report>,
     pub show_settings: bool,
     pub info_open: bool,
     pub next_token: u64,
@@ -229,6 +279,11 @@ impl App {
             gallery: Gallery::default(),
             viewer: None,
             toasts: Vec::new(),
+            saving: None,
+            save_report: None,
+            uploading: None,
+            upload_draft: None,
+            upload_report: None,
             show_settings: false,
             info_open: false,
             next_token: 1,
@@ -611,6 +666,7 @@ impl App {
 
     /// Locks the vault and asks for the secret again.
     pub fn lock(&mut self) {
+        self.upload_draft = None;
         self.data.forget_vault_key();
         self.settings.remember_unlock = false;
         self.save_settings();
@@ -703,7 +759,7 @@ impl App {
             && let Some(library) = self.library.clone()
         {
             self.library = Some(Arc::new(library.with_new_items(update.items)));
-            self.toast(if found == 1 { "1 new item from the phone".to_owned() } else { format!("{found} new items from the phone") }, false);
+            self.toast(if found == 1 { "1 new item in the backup".to_owned() } else { format!("{found} new items in the backup") }, false);
         } else if manual {
             self.toast("No new uploads", false);
         }
@@ -906,6 +962,205 @@ impl App {
                 Ok(path) => self.toast(format!("Saved a verified copy to {}", path.display()), false),
                 Err(error) => self.toast(format!("Could not save the copy: {error}"), true),
             },
+            Event::SaveProgress { done, total, name } => {
+                if let Some(batch) = &mut self.saving {
+                    batch.done = done;
+                    batch.total = total;
+                    batch.current = name;
+                }
+            }
+            Event::UploadProgress(progress) => {
+                if let Some(batch) = &mut self.uploading {
+                    batch.progress = Some(progress);
+                }
+            }
+            Event::Uploaded(report) => {
+                self.uploading = None;
+                if !report.uploaded.is_empty() {
+                    // Show the new files in the gallery now instead of at the next timer tick.
+                    self.check_now();
+                }
+                self.upload_report = Some(report);
+            }
+            Event::SavedMany(report) => {
+                self.saving = None;
+                if report.failed.is_empty() && !report.cancelled {
+                    let n = report.saved.len();
+                    self.toast(format!("Saved {n} verified cop{} to {}", if n == 1 { "y" } else { "ies" }, report.folder.display()), false);
+                    self.gallery.clear_selection();
+                } else {
+                    self.save_report = Some(report);
+                }
+            }
+        }
+    }
+
+    /// Asks for a folder and saves verified copies of the selected items into it.
+    pub fn save_selected(&mut self) {
+        if self.saving.is_some() {
+            self.toast("Already saving; wait for it to finish or cancel it", false);
+            return;
+        }
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        let items = self.gallery.selected_items();
+        if items.is_empty() {
+            return;
+        }
+        let title = if items.len() == 1 { "Save the selected file to…".to_owned() } else { format!("Save the {} selected files to…", items.len()) };
+        // Test switch (debug builds only): save here without asking, so a script can drive the window.
+        #[cfg(debug_assertions)]
+        let preset = std::env::var_os("CLOUDGALLERY_TEST_SAVE_DIR").map(std::path::PathBuf::from);
+        #[cfg(not(debug_assertions))]
+        let preset: Option<std::path::PathBuf> = None;
+        let Some(folder) = preset.or_else(|| rfd::FileDialog::new().set_title(title).pick_folder()) else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.saving = Some(SaveBatch { done: 0, total: items.len(), current: String::new(), cancel: Arc::clone(&cancel) });
+        self.save_report = None;
+        let vault = library.vault.clone();
+        self.jobs.blocking(move |j| jobs::save_many(j, &source, &items, &vault, folder, &cancel));
+    }
+
+    /// Stops the batch save; the file being written is deleted and the rest are not started.
+    pub fn cancel_saving(&mut self) {
+        if let Some(batch) = &self.saving {
+            batch.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // ---------------------------------------------------------------- uploading from this PC
+
+    /// Why files cannot be uploaded right now (in plain words), or `None` when they can.
+    pub fn upload_blocker(&self) -> Option<String> {
+        if self.uploading.is_some() {
+            return Some("An upload is already running".into());
+        }
+        if self.source.is_none() || self.library.is_none() {
+            return Some("Open a backup first".into());
+        }
+        if self.key_slots().is_empty() {
+            return Some("This backup has no passphrase or recovery key stored in it, so files added here could not be opened with it".into());
+        }
+        None
+    }
+
+    /// The key slots that go into every uploaded part, taken from the backup's newest index.
+    fn key_slots(&self) -> Vec<ptg_core::vault::KeySlot> {
+        self.catalog_header.as_ref().map(|(_, h)| h.header.key_slots.clone()).unwrap_or_default()
+    }
+
+    /// Where uploaded files go, in words for the confirmation.
+    pub fn upload_destination(&self) -> String {
+        match &self.source {
+            Some(Source::Folder(dir)) => format!("the folder {}", dir.display()),
+            Some(Source::Telegram { .. }) => match &self.settings.chat_title {
+                Some(title) => format!("your Telegram chat \u{201c}{title}\u{201d}"),
+                None => "your Telegram backup chat".to_owned(),
+            },
+            None => "the backup".to_owned(),
+        }
+    }
+
+    /// Asks for pictures and videos to upload.
+    pub fn pick_files_to_upload(&mut self) {
+        if let Some(reason) = self.upload_blocker() {
+            self.toast(reason, true);
+            return;
+        }
+        // Test switch (debug builds only): use these files without asking, `;` between paths.
+        #[cfg(debug_assertions)]
+        let preset = std::env::var_os("CLOUDGALLERY_TEST_UPLOAD_FILES")
+            .map(|v| v.to_string_lossy().split(';').filter(|p| !p.is_empty()).map(std::path::PathBuf::from).collect::<Vec<_>>());
+        #[cfg(not(debug_assertions))]
+        let preset: Option<Vec<std::path::PathBuf>> = None;
+        let paths = preset.or_else(|| {
+            rfd::FileDialog::new()
+                .set_title("Choose pictures and videos to add to the backup")
+                .add_filter("Pictures and videos", &upload::known_extensions())
+                .add_filter("All files", &["*"])
+                .pick_files()
+        });
+        if let Some(paths) = paths {
+            self.add_to_upload_draft(paths);
+        }
+    }
+
+    /// Adds files (or the pictures and videos inside folders) to the confirmation window.
+    pub fn add_to_upload_draft(&mut self, paths: Vec<std::path::PathBuf>) {
+        if let Some(reason) = self.upload_blocker() {
+            self.toast(reason, true);
+            return;
+        }
+        let (files, rejected) = upload::gather(&paths);
+        let draft = self.upload_draft.get_or_insert_with(UploadDraft::default);
+        for file in files {
+            if !draft.files.iter().any(|f| f.path == file.path) {
+                draft.files.push(file);
+            }
+        }
+        draft.rejected.extend(rejected);
+        if draft.files.is_empty() && draft.rejected.is_empty() {
+            self.upload_draft = None;
+        }
+    }
+
+    /// Starts uploading what the confirmation window lists.
+    pub fn start_upload(&mut self) {
+        if let Some(reason) = self.upload_blocker() {
+            self.toast(reason, true);
+            return;
+        }
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        let Some(draft) = self.upload_draft.take() else { return };
+        if draft.files.is_empty() {
+            return;
+        }
+        let slots = self.key_slots();
+        let destination = self.upload_destination();
+        let sink: Box<dyn PartSink> = match &source {
+            Source::Folder(dir) => Box::new(FolderSink(dir.clone())),
+            Source::Telegram { client, chat } => Box::new(TelegramSink {
+                client: Arc::clone(client),
+                chat: *chat,
+                handle: self.jobs.handle(),
+                scratch: self.data.path().join("upload-tmp"),
+            }),
+        };
+        let options = upload::Options { album: draft.album.trim().to_owned(), ..upload::Options::default() };
+        let known: std::collections::HashSet<String> = library.items.iter().map(|i| i.object.plaintext_sha256.to_ascii_lowercase()).collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.uploading = Some(UploadBatch { cancel: Arc::clone(&cancel), files: draft.files.len(), progress: None, started: Instant::now() });
+        self.upload_report = None;
+        let vault = library.vault.clone();
+        let files = draft.files;
+        self.jobs.blocking(move |j| {
+            let env = upload::Env { vault: &vault, slots: &slots, sink: sink.as_ref(), cancel: &cancel };
+            jobs::upload_files(j, &env, &files, &options, known, &destination);
+        });
+    }
+
+    /// Stops the upload; the file being sent is taken back and the rest are not started.
+    pub fn cancel_uploading(&mut self) {
+        if let Some(batch) = &self.uploading {
+            batch.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops a running upload or batch save and waits (up to 20 seconds) for it to clean up after itself.
+    fn finish_background_work(&mut self) {
+        if self.uploading.is_none() && self.saving.is_none() {
+            return;
+        }
+        self.cancel_uploading();
+        self.cancel_saving();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while (self.uploading.is_some() || self.saving.is_some()) && Instant::now() < deadline {
+            match self.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(Event::Uploaded(_)) => self.uploading = None,
+                Ok(Event::SavedMany(_)) => self.saving = None,
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     }
 
@@ -936,7 +1191,10 @@ impl eframe::App for App {
         crate::ui::draw(self, ui);
     }
 
+    /// Closing the window during an upload or a batch save stops it cleanly: the object being
+    /// sent is taken back and the file being written is deleted, instead of being left half done.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_background_work();
         if let Some(client) = self.telegram.take() {
             client.shutdown();
         }

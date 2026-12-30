@@ -48,6 +48,11 @@ impl HmacSha256 {
         Mac::update(&mut self.0, data);
     }
 
+    /// The finished MAC.
+    pub fn finalize(self) -> [u8; 32] {
+        self.0.finalize().into_bytes().into()
+    }
+
     /// Checks `expected` against the MAC in constant time.
     pub fn verify(self, expected: &[u8]) -> bool {
         self.0.verify_slice(expected).is_ok()
@@ -65,7 +70,8 @@ impl Gcm {
 
     /// Encrypts `plaintext` under a fresh random nonce and returns `nonce || ciphertext || tag`.
     ///
-    /// Only used for this program's own local cache; the phone's containers are never rewritten.
+    /// Used for this program's own local cache and for writing new backup parts; existing
+    /// containers are never rewritten.
     pub fn seal(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, PtgError> {
         let mut nonce_bytes = [0u8; NONCE_BYTES];
         getrandom::fill(&mut nonce_bytes).map_err(|_| PtgError::Corrupted)?;

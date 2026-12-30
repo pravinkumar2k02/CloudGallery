@@ -149,6 +149,49 @@ impl ContainerHeader {
         aad
     }
 
+    /// Preamble, header length and header body exactly as stored. The encoding is canonical:
+    /// parsing it and encoding again gives the same bytes.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut body = Vec::with_capacity(256);
+        body.extend_from_slice(&self.vault_id);
+        body.extend_from_slice(&self.object_id);
+        body.push(self.category as u8);
+        for value in [self.part_index, self.part_count, self.chunk_size, self.total_chunks, self.first_chunk, self.part_chunk_count] {
+            body.extend_from_slice(&value.to_be_bytes());
+        }
+        body.extend_from_slice(&self.total_plaintext_size.to_be_bytes());
+        if self.key_slots.len() > MAX_KEY_SLOTS {
+            return Err(PtgError::Corrupted);
+        }
+        body.push(self.key_slots.len() as u8);
+        for slot in &self.key_slots {
+            if !(8..=64).contains(&slot.salt.len()) {
+                return Err(PtgError::Corrupted);
+            }
+            body.push(slot.slot_type as u8);
+            body.extend_from_slice(&slot.kdf.memory_kib.to_be_bytes());
+            body.extend_from_slice(&slot.kdf.iterations.to_be_bytes());
+            body.push(u8::try_from(slot.kdf.parallelism).map_err(|_| PtgError::Corrupted)?);
+            body.push(slot.salt.len() as u8);
+            body.extend_from_slice(&slot.salt);
+            body.extend_from_slice(&slot.nonce);
+            body.extend_from_slice(&slot.wrapped_key);
+        }
+        body.extend_from_slice(&self.data_key_nonce);
+        body.extend_from_slice(&self.wrapped_data_key);
+        if body.len() > MAX_HEADER_BYTES {
+            return Err(PtgError::Corrupted);
+        }
+        let mut out = Vec::with_capacity(PREAMBLE_BYTES + body.len());
+        out.extend_from_slice(&MAGIC);
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        out.push(ALGORITHM_AES256_GCM_CHUNKED);
+        out.push(self.container_type as u8);
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+
     /// Byte length of one full chunk record in this container.
     pub fn full_record_len(&self) -> u64 {
         (CHUNK_PREFIX_BYTES + NONCE_BYTES + TAG_BYTES) as u64 + u64::from(self.chunk_size)
@@ -406,20 +449,27 @@ pub struct PartKeys {
     binding_hash: [u8; 32],
 }
 
+/// Authenticated data of one chunk: label, version, binding hash, object id, category, part
+/// index, chunk index, total chunks, plaintext length and a final-chunk flag. Reading and
+/// writing share this, so they cannot disagree.
+pub(crate) fn chunk_aad(binding_hash: &[u8; 32], header: &ContainerHeader, chunk_index: u32, length: u32) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(4 + 2 + 32 + ID_BYTES + 1 + 16 + 1);
+    aad.extend_from_slice(b"PTGC");
+    aad.extend_from_slice(&VERSION.to_be_bytes());
+    aad.extend_from_slice(binding_hash);
+    aad.extend_from_slice(&header.object_id);
+    aad.push(header.category as u8);
+    aad.extend_from_slice(&header.part_index.to_be_bytes());
+    aad.extend_from_slice(&chunk_index.to_be_bytes());
+    aad.extend_from_slice(&header.total_chunks.to_be_bytes());
+    aad.extend_from_slice(&length.to_be_bytes());
+    aad.push(u8::from(chunk_index == header.total_chunks - 1));
+    aad
+}
+
 impl PartKeys {
     fn chunk_aad(&self, header: &ContainerHeader, chunk_index: u32, length: u32) -> Vec<u8> {
-        let mut aad = Vec::with_capacity(4 + 2 + 32 + ID_BYTES + 1 + 16 + 1);
-        aad.extend_from_slice(b"PTGC");
-        aad.extend_from_slice(&VERSION.to_be_bytes());
-        aad.extend_from_slice(&self.binding_hash);
-        aad.extend_from_slice(&header.object_id);
-        aad.push(header.category as u8);
-        aad.extend_from_slice(&header.part_index.to_be_bytes());
-        aad.extend_from_slice(&chunk_index.to_be_bytes());
-        aad.extend_from_slice(&header.total_chunks.to_be_bytes());
-        aad.extend_from_slice(&length.to_be_bytes());
-        aad.push(u8::from(chunk_index == header.total_chunks - 1));
-        aad
+        chunk_aad(&self.binding_hash, header, chunk_index, length)
     }
 
     /// Opens one chunk record (`index`, `length`, nonce, ciphertext and tag).

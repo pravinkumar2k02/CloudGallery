@@ -3,6 +3,7 @@
 pub mod app;
 pub mod config;
 pub mod error;
+pub mod exif;
 pub mod images;
 pub mod jobs;
 pub mod library;
@@ -11,5 +12,6 @@ pub mod secure;
 pub mod source;
 pub mod thumbs;
 pub mod ui;
+pub mod upload;
 pub mod util;
 pub mod video;

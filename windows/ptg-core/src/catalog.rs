@@ -10,7 +10,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     io::{Cursor, Read},
@@ -22,7 +22,7 @@ const MAX_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
 pub const SCHEMA: u32 = 1;
 
 /// Photo or video.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum MediaKind {
     /// A still image.
@@ -32,7 +32,7 @@ pub enum MediaKind {
 }
 
 /// Everything sensitive about a media item.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MediaMetadata {
     /// File name.
@@ -62,7 +62,7 @@ pub struct MediaMetadata {
 }
 
 /// Where one part lives on Telegram.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct CatalogPart {
     /// Part number.
@@ -84,7 +84,7 @@ pub struct CatalogPart {
 }
 
 /// A JPEG thumbnail padded to a fixed length, so its size says nothing about the picture.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EmbeddedPreview {
     /// Base64 JPEG.
@@ -101,6 +101,22 @@ impl EmbeddedPreview {
     /// Largest thumbnail the app embeds.
     pub const MAX_JPEG_BYTES: usize = 30 * 1024;
 
+    /// Wraps a small JPEG the way the phone does: the text is padded to one fixed length, so its
+    /// size says nothing about the picture. `None` if `jpeg` is not a JPEG of at most
+    /// [`Self::MAX_JPEG_BYTES`] or the dimensions are implausible.
+    pub fn of(jpeg: &[u8], width: u32, height: u32) -> Option<Self> {
+        const MAX_DIMENSION: u32 = 999_999;
+        if jpeg.len() > Self::MAX_JPEG_BYTES || !jpeg.starts_with(&[0xFF, 0xD8, 0xFF]) || width > MAX_DIMENSION || height > MAX_DIMENSION {
+            return None;
+        }
+        // Base64 length of the largest picture plus room for the two written numbers: the
+        // picture, its padding and both numbers always add up to exactly this.
+        const PADDED_LENGTH: usize = EmbeddedPreview::MAX_JPEG_BYTES.div_ceil(3) * 4 + 12;
+        let encoded = STANDARD.encode(jpeg);
+        let padding = PADDED_LENGTH.checked_sub(encoded.len() + width.to_string().len() + height.to_string().len())?;
+        Some(Self { jpeg: encoded, width: i64::from(width), height: i64::from(height), padding: "0".repeat(padding) })
+    }
+
     /// The thumbnail bytes, or `None` if they are not a plausible JPEG.
     pub fn decode(&self) -> Option<Vec<u8>> {
         let bytes = STANDARD.decode(self.jpeg.as_bytes()).ok()?;
@@ -110,7 +126,7 @@ impl EmbeddedPreview {
 }
 
 /// One version of one media object.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogObject {
     /// 32 lower-case hex digits.
@@ -151,6 +167,13 @@ fn is_lower_hex(text: &str, len: usize) -> bool {
 }
 
 impl CatalogObject {
+    /// The description as stored in a part's metadata (no part list: that lives in the catalog).
+    pub fn encode_for_part(&self) -> Result<Vec<u8>> {
+        let mut stored = self.clone();
+        stored.parts.clear();
+        serde_json::to_vec(&stored).map_err(|_| PtgError::Corrupted)
+    }
+
     /// Parses the description stored in a part's authenticated metadata.
     pub fn decode_from_part(bytes: &[u8]) -> Result<Self> {
         serde_json::from_slice(bytes).map_err(|_| PtgError::Corrupted)

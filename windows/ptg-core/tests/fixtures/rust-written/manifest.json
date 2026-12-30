@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "note": "Written by writer_interop.rs in ptg-core. Uses the key of the Kotlin `main` fixture vault. Test data only.",
+  "objects": [
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "small.jpg",
+      "hasPreview": true,
+      "kind": "PHOTO",
+      "label": "photo-small",
+      "objectId": "a9e579887c78dc01205d26fd7dd7325d",
+      "partCount": 1,
+      "partPlaintextSize": 8192,
+      "parts": [
+        "ptg_a9e579887c78dc01205d26fd7dd7325d_0_60c53358cfc161e5.ptg"
+      ],
+      "plaintext": "photo-small.bin",
+      "sha256": "abd1ca5373d81e33e0778578397fb0efcabe6a764eedebca242ed6d699ce4857",
+      "size": 2807
+    },
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "three parts 📷.jpg",
+      "hasPreview": true,
+      "kind": "PHOTO",
+      "label": "photo-three-parts",
+      "objectId": "394813441da1dec043f28377c62032bb",
+      "partCount": 3,
+      "partPlaintextSize": 8192,
+      "parts": [
+        "ptg_394813441da1dec043f28377c62032bb_0_df40f78174c272a2.ptg",
+        "ptg_394813441da1dec043f28377c62032bb_1_1cc4868a37070ed1.ptg",
+        "ptg_394813441da1dec043f28377c62032bb_2_b3483051bc7d6d6c.ptg"
+      ],
+      "plaintext": "photo-three-parts.bin",
+      "sha256": "009a6d4cad7c47a02d993c1630464e03554b4524babbd3f33872c57e1b0eba70",
+      "size": 20000
+    },
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "clip.mp4",
+      "hasPreview": false,
+      "kind": "VIDEO",
+      "label": "video-five-parts",
+      "objectId": "76f2ba45f41854b3f8ddbb3e47dd81f6",
+      "partCount": 5,
+      "partPlaintextSize": 16384,
+      "parts": [
+        "ptg_76f2ba45f41854b3f8ddbb3e47dd81f6_0_2f8c10b42e854321.ptg",
+        "ptg_76f2ba45f41854b3f8ddbb3e47dd81f6_1_5571cd1789c0fd99.ptg",
+        "ptg_76f2ba45f41854b3f8ddbb3e47dd81f6_2_fab700e7ec6f4d67.ptg",
+        "ptg_76f2ba45f41854b3f8ddbb3e47dd81f6_3_61bfafa94769ae28.ptg",
+        "ptg_76f2ba45f41854b3f8ddbb3e47dd81f6_4_112c10388b954557.ptg"
+      ],
+      "plaintext": "video-five-parts.bin",
+      "sha256": "23afd65748969fc2c77d78c212675a80445f98e12ccc0ca8b22c4855a397dc48",
+      "size": 70001
+    },
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "empty.png",
+      "hasPreview": false,
+      "kind": "PHOTO",
+      "label": "empty",
+      "objectId": "2c733a82268fda3b60d83ccc30f5213b",
+      "partCount": 1,
+      "partPlaintextSize": 8192,
+      "parts": [
+        "ptg_2c733a82268fda3b60d83ccc30f5213b_0_17cc6f7c26cf4f85.ptg"
+      ],
+      "plaintext": "empty.bin",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "exact.jpg",
+      "hasPreview": true,
+      "kind": "PHOTO",
+      "label": "exact-part",
+      "objectId": "52295bc58c0148a2e87be0b4abcc5020",
+      "partCount": 1,
+      "partPlaintextSize": 8192,
+      "parts": [
+        "ptg_52295bc58c0148a2e87be0b4abcc5020_0_837025cadc8b0af0.ptg"
+      ],
+      "plaintext": "exact-part.bin",
+      "sha256": "b3ad7c26489b3dbb99a9654c30444532e5fa17e47dd0f97b05ce3c50fd3025c3",
+      "size": 8192
+    },
+    {
+      "albumName": "From the PC",
+      "chunkSize": 4096,
+      "displayName": "nominal.jpg",
+      "hasPreview": true,
+      "kind": "PHOTO",
+      "label": "huge-nominal-part",
+      "objectId": "1778fc32e59ca0fc6637f8c8d3399775",
+      "partCount": 1,
+      "partPlaintextSize": 1073741824,
+      "parts": [
+        "ptg_1778fc32e59ca0fc6637f8c8d3399775_0_b9ef8785de4eca71.ptg"
+      ],
+      "plaintext": "huge-nominal-part.bin",
+      "sha256": "369e090e5247ad055f75b98eff679b03d6759f98baab7ff5f2823dd7f7983c55",
+      "size": 5000
+    }
+  ],
+  "vault": "main"
+}

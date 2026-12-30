@@ -1,16 +1,19 @@
 # Cloud Gallery for Windows
 
 A portable viewer for the photos and videos the Android app backed up. It opens the same
-encrypted `.ptg` files with the same **passphrase or recovery key**, shows them on a PC, and
-never uploads, changes or deletes anything. It is written in Rust and is one `.exe` with no
-installer.
+encrypted `.ptg` files with the same **passphrase or recovery key**, shows them on a PC, saves
+decrypted copies of what you select, and can **add pictures and videos from the PC** to the
+backup. It never changes or deletes anything that is already in the backup. It is written in Rust
+and is one `.exe` with no installer.
 
 > **Status: not audited, and the Telegram connection is untested against a real account.**
 > Reading and decrypting `.ptg` files is tested byte for byte against files written by the
-> Android app's own code, and the whole viewer is tested on a demo vault. Signing in to
-> Telegram and downloading from it could not be tried here (it needs a Telegram account and a
-> login code), so treat the first run with Telegram as a trial. Opening a **folder** of `.ptg`
-> files does not depend on Telegram at all.
+> Android app's own code, files this program **writes** are opened and fully decrypted by the
+> Android app's own code in a test, and the whole viewer is tested on a demo vault. Signing in to
+> Telegram, downloading from it and **uploading to it** could not be tried here (it needs a
+> Telegram account and a login code), so treat the first run with Telegram as a trial; for
+> uploading, start with one small photo. Opening a **folder** of `.ptg` files, and uploading into
+> one, does not depend on Telegram at all.
 
 ## Using it
 
@@ -39,6 +42,46 @@ installer.
 | Save a copy | *Save copy…* writes the decrypted original after checking every part and its SHA-256 |
 | Close | Esc |
 
+### Saving many at once
+
+Click the **☑** button (or click the round tick that appears on a card when you point at it, or
+Ctrl-click a card) to select pictures. **Shift-click** selects everything from the last one you
+clicked, **Ctrl+A** selects everything shown (after the current filter and search), **Esc** clears.
+*Save N files…* asks for a folder and writes each original into it, one after the other, with the
+same checks as *Save copy…*: every part and the whole file's SHA-256 are verified, a file that
+fails is deleted and listed, and the others still go. A name that already exists is never
+overwritten (`IMG_1.jpg` becomes `IMG_1 (2).jpg`), and each copy gets the picture's own date as
+its modified time. **Cancel** stops after deleting the file being written.
+
+### Adding pictures and videos from the PC
+
+The **⬆** button (or dropping files or folders on the window) lists what you chose, with an
+optional **album** name, and asks you to confirm. Each file is then encrypted on the PC with your
+backup's key, cut into parts of up to 256 MiB, and sent to the same chat (or put into the same
+folder) the backup is read from, using the same file names and `PTG1 M` caption as the phone. Only
+the encrypted parts leave the PC; the name, dates, size and a small preview are inside them, as on
+the phone.
+
+* JPEG, PNG, GIF, WebP, BMP, HEIC/HEIF, AVIF, TIFF and DNG pictures, and MP4, MOV, M4V, MKV, WebM,
+  3GP, AVI, MTS/M2TS, WMV and MPEG videos. The picture's EXIF date (with its time zone when it
+  has one) is stored as the date taken, else the file's modified time. A preview is made for
+  pictures and videos this program can decode (not for HEIC or RAW, or HEVC without Windows'
+  extension); the file is uploaded either way.
+* A file whose content is **already in the backup** (same SHA-256) is skipped and listed, so
+  choosing the same folder twice adds nothing.
+* If anything goes wrong with one file (a part cannot be sent, the file changes while it is read,
+  you press **Cancel**, or you close the window) the parts of **that file** that were already sent
+  are deleted again, so the chat never keeps half a picture; the other files carry on. If even
+  the clean-up fails the report says so. A crash or power loss can still leave a part behind; it
+  is harmless (the phone ignores an object whose parts are not all there) and can be deleted from
+  the chat by hand.
+* The upload writes **parts only, no new index**. This program shows them at once (marked
+  **NEW**). **The phone does not list them automatically**: on the phone open *Restore → Recovery
+  scan*, which finds files in the chat that it did not upload, opens them with the backup's key
+  and adds them to its library. Writing the phone's index from the PC could race with the phone's
+  own and is deliberately not done.
+* Uploading needs the backup's key slots (a passphrase or recovery key stored in the backup), so it
+  isn't offered for a device-bound backup, which a PC could not open anyway.
 Pictures newer than the phone's last index are found too: an upload that the latest catalog
 doesn't list yet is discovered from the file itself and marked **NEW**.
 
@@ -111,8 +154,8 @@ The workspace has three crates:
 
 | Crate | Role |
 |---|---|
-| `ptg-core` | The `.ptg` format: containers, keys, catalog, streaming reader. No UI, no network |
-| `ptg-telegram` | Reading the backup chat over MTProto (grammers), as a random-access reader |
+| `ptg-core` | The `.ptg` format: containers, keys, catalog, streaming reader and part writer. No UI, no network |
+| `ptg-telegram` | Reading the backup chat over MTProto (grammers), as a random-access reader, and sending parts to it |
 | `viewer` | The egui application, Media Foundation video player, DPAPI storage |
 
 `ptg-core` is checked against the Kotlin implementation with fixture files written by the
@@ -130,5 +173,18 @@ printed in `windows\target\demo-vault\manifest.json` (test data only).
 ### Debug-only test hooks
 
 Debug builds (not the release exe) read a few environment variables to drive the UI for
-screenshots: `CLOUDGALLERY_TEST_PASSPHRASE`, `_FILTER`, `_SEARCH`, `_THUMB`, `_INFO`, `_OPEN`.
-They are compiled out of release builds.
+screenshots: `CLOUDGALLERY_TEST_PASSPHRASE`, `_FILTER`, `_SEARCH`, `_THUMB`, `_INFO`, `_OPEN`,
+`_SAVE_DIR` (save here instead of asking for a folder) and `_UPLOAD_FILES` (`;`-separated files to
+upload instead of opening the file dialog). They are compiled out of release builds.
+
+### Files this program writes, checked by the phone's code
+
+`ptg-core/tests/fixtures/rust-written/` holds `.ptg` parts that `ptg-core`'s writer produced
+(a small photo, multi-part photos and videos, an empty file, a file exactly one part long, a huge
+nominal part size). `RustWrittenFixtureTest` in the Kotlin `core-crypto` module opens and fully
+decrypts them with the phone's own reader. Regenerate them (only if the format code changes) with
+
+```powershell
+cd windows
+cargo test -p ptg-core --test writer_interop -- --ignored
+```

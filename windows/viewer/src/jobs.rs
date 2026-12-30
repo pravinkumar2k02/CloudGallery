@@ -17,8 +17,13 @@ use ptg_core::{
 use ptg_telegram::{Chat, LoginStep, ScanProgress};
 use std::{
     io::Write,
-    path::PathBuf,
-    sync::{Arc, mpsc::Sender},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    time::{Duration, SystemTime},
 };
 use tokio::runtime::{Handle, Runtime};
 
@@ -78,6 +83,36 @@ pub enum Event {
     },
     /// A copy was saved (or failed).
     Saved(Res<PathBuf>),
+    /// A batch of copies is under way: `done` are finished, `name` is being saved now.
+    SaveProgress {
+        /// Items finished.
+        done: usize,
+        /// Items in the batch.
+        total: usize,
+        /// The item being saved.
+        name: String,
+    },
+    /// A batch of copies finished, was cancelled, or partly failed.
+    SavedMany(SaveReport),
+    /// An upload from this PC is under way.
+    UploadProgress(crate::upload::Progress),
+    /// An upload from this PC finished, was cancelled, or partly failed.
+    Uploaded(crate::upload::Report),
+}
+
+/// What a batch save did.
+#[derive(Debug, Default)]
+pub struct SaveReport {
+    /// Where the copies went.
+    pub folder: PathBuf,
+    /// The verified copies that were written.
+    pub saved: Vec<PathBuf>,
+    /// Items that could not be saved, with the reason in plain words. None of them left a file.
+    pub failed: Vec<(String, String)>,
+    /// The user stopped the batch.
+    pub cancelled: bool,
+    /// Items never started because the batch was stopped.
+    pub skipped: usize,
 }
 
 /// Handle for starting background work.
@@ -248,19 +283,122 @@ pub fn load_video(jobs: &Jobs, source: &Source, item: &Item, vault: &VaultKey, t
     jobs.send(Event::VideoReady { token, reader });
 }
 
+/// Passes bytes on until `cancel` is set, then fails the write so that decrypting stops at once.
+struct Cancellable<'a, W> {
+    inner: W,
+    cancel: &'a AtomicBool,
+}
+
+impl<W: Write> Write for Cancellable<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            // Not `Interrupted`: `write_all` would retry that kind of error for ever.
+            return Err(std::io::Error::other("stopped"));
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Decrypts `item` into the new, empty `file` at `path`, verifying every part and the whole file.
+///
+/// Nothing unverified stays behind: if anything goes wrong, or `cancel` is set, the file is
+/// deleted. On success the file's modified time is set to when the picture was taken, so the
+/// copies sort in the order of the gallery.
+fn decrypt_into(reader: &ObjectReader, item: &Item, file: std::fs::File, path: &Path, cancel: &AtomicBool) -> Res<()> {
+    let mut sink = Cancellable { inner: std::io::BufWriter::new(file), cancel };
+    let outcome = reader.decrypt_all(&mut sink).map_err(AppError::from).and_then(|()| sink.flush().map_err(AppError::from));
+    let file = sink.inner.into_inner().map_err(|e| AppError::from(e.into_error()));
+    match (outcome, file) {
+        (Ok(()), Ok(file)) => {
+            let metadata = &item.object.metadata;
+            let taken = [metadata.date_taken_ms, metadata.date_modified_ms].into_iter().find(|ms| *ms > 0);
+            if let Some(ms) = taken {
+                // Only cosmetic: a failure to set the date does not make the copy any less good.
+                let _ = file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_millis(ms as u64));
+            }
+            Ok(())
+        }
+        (Err(error), _) | (Ok(()), Err(error)) => {
+            let _ = std::fs::remove_file(path);
+            Err(error)
+        }
+    }
+}
+
 /// Decrypts `item` to `target` with full verification; a failed or tampered copy is deleted.
 pub fn save_copy(jobs: &Jobs, source: &Source, item: &Item, vault: &VaultKey, target: PathBuf) {
     let result = (|| -> Res<PathBuf> {
         let reader = open_object(source, item, vault, &jobs.handle())?;
         let file = std::fs::File::create(&target)?;
-        let mut sink = std::io::BufWriter::new(file);
-        let outcome = reader.decrypt_all(&mut sink).map_err(AppError::from).and_then(|()| sink.flush().map_err(AppError::from));
-        drop(sink);
-        if let Err(error) = outcome {
-            let _ = std::fs::remove_file(&target);
-            return Err(error);
-        }
+        decrypt_into(&reader, item, file, &target, &AtomicBool::new(false))?;
         Ok(target.clone())
     })();
     jobs.send(Event::Saved(result));
+}
+
+/// Saves one verified copy of `item` into `folder` under its own name, never replacing a file
+/// that is already there. Returns where it went.
+pub fn save_into_folder(jobs: &Jobs, source: &Source, item: &Item, vault: &VaultKey, folder: &Path, cancel: &AtomicBool) -> Res<PathBuf> {
+    // Opened before any file exists, so a missing or unreadable backup leaves nothing behind.
+    let reader = open_object(source, item, vault, &jobs.handle())?;
+    let (file, path) = crate::util::create_unique(folder, item.name())?;
+    decrypt_into(&reader, item, file, &path, cancel)?;
+    Ok(path)
+}
+
+/// Saves verified copies of `items` into `folder`, one after the other, reporting as it goes.
+/// A failure of one item does not stop the others; setting `cancel` stops the batch (and
+/// deletes the file that was being written).
+pub fn save_many(jobs: &Jobs, source: &Source, items: &[Arc<Item>], vault: &VaultKey, folder: PathBuf, cancel: &AtomicBool) {
+    let total = items.len();
+    let mut report = SaveReport { folder: folder.clone(), ..SaveReport::default() };
+    for (done, item) in items.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            report.skipped = total - done;
+            break;
+        }
+        jobs.send(Event::SaveProgress { done, total, name: item.name().to_owned() });
+        match save_into_folder(jobs, source, item, vault, &folder, cancel) {
+            Ok(path) => report.saved.push(path),
+            Err(_) if cancel.load(Ordering::Relaxed) => {
+                report.cancelled = true;
+                report.skipped = total - done;
+                break;
+            }
+            Err(error) => report.failed.push((item.name().to_owned(), error.to_string())),
+        }
+    }
+    jobs.send(Event::SavedMany(report));
+}
+
+/// Uploads `files` to the backup, reporting progress and, at the end, what happened.
+///
+/// Progress is reported at most ten times a second (and always when the step changes), so a fast
+/// local disk does not flood the window with events.
+pub fn upload_files(
+    jobs: &Jobs,
+    env: &crate::upload::Env<'_>,
+    files: &[crate::upload::Candidate],
+    options: &crate::upload::Options,
+    mut known: std::collections::HashSet<String>,
+    destination: &str,
+) {
+    use std::sync::Mutex;
+    let last = Mutex::new((std::time::Instant::now() - Duration::from_secs(1), usize::MAX, None::<crate::upload::Step>, u32::MAX));
+    let notify = |progress: crate::upload::Progress| {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = (last.1, last.2, last.3) != (progress.file, Some(progress.step), progress.part);
+        let finished = progress.done >= progress.total;
+        if changed || finished || last.0.elapsed() >= Duration::from_millis(100) {
+            *last = (std::time::Instant::now(), progress.file, Some(progress.step), progress.part);
+            jobs.send(Event::UploadProgress(progress));
+        }
+    };
+    let report = crate::upload::upload_all(env, files, options, &mut known, destination, &notify);
+    jobs.send(Event::Uploaded(report));
 }

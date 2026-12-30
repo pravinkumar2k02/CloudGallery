@@ -1,14 +1,18 @@
-//! Read-only access to a Cloud Gallery backup in the user's own Telegram account.
+//! Access to a Cloud Gallery backup in the user's own Telegram account.
 //!
 //! The phone app stores each encrypted part as a document in "Saved Messages" or a private
 //! group/channel. This crate signs in as the user (with their own `api_id` / `api_hash`), finds
-//! those documents and reads byte ranges from them. It never uploads, edits or deletes anything.
+//! those documents and reads byte ranges from them. The only things it writes are new encrypted
+//! parts (see [`SentPart`]) and, to clean up after a failed upload, the messages it just sent
+//! itself: it never edits anything and never deletes a message it did not send.
 
 mod blocks;
 mod session;
+mod upload;
 
 pub use blocks::{BlockFetcher, BlockReader, MAX_BLOCK, MIN_BLOCK};
 pub use session::{FileSession, PlainProtector, Protector};
+pub use upload::SentPart;
 
 use grammers_client::{
     Client, SenderPool, SignInError,
@@ -57,6 +61,9 @@ pub enum TgError {
     /// This phone number has no Telegram account.
     #[error("this phone number has no Telegram account; create one in the official app first")]
     SignUpRequired,
+    /// The caller asked to stop.
+    #[error("stopped")]
+    Cancelled,
     /// Anything else.
     #[error("{0}")]
     Other(String),
@@ -141,7 +148,7 @@ pub struct ScanProgress {
 
 /// A signed-in or signing-in Telegram connection.
 pub struct TelegramClient {
-    client: Client,
+    pub(crate) client: Client,
     session: Arc<FileSession>,
     runner: JoinHandle<()>,
     quit: grammers_client::sender::SenderPoolFatHandle,
@@ -261,7 +268,7 @@ impl TelegramClient {
         Ok(chats)
     }
 
-    async fn peer_ref(&self, chat: i64) -> Result<PeerRef, TgError> {
+    pub(crate) async fn peer_ref(&self, chat: i64) -> Result<PeerRef, TgError> {
         let me = self.client.get_me().await?;
         let id = if Some(chat) == me.id().bot_api_dialog_id() {
             me.id()

@@ -47,6 +47,12 @@ pub struct Gallery {
     cols: usize,
     /// Scroll so that this index is on screen on the next frame.
     pub reveal: Option<usize>,
+    /// Ids of the selected items. Always a subset of what is shown.
+    pub selected: HashSet<String>,
+    /// Clicking a picture selects it instead of opening it.
+    pub select_mode: bool,
+    /// Where a Shift-click range starts: an index into `visible`.
+    anchor: Option<usize>,
 }
 
 impl Gallery {
@@ -87,6 +93,51 @@ impl Gallery {
         self.visible = visible;
         self.built_for = Some(key);
         self.rows_for = None;
+        // What is no longer shown (another filter, a search, a deletion) is no longer selected.
+        let shown: HashSet<&str> = self.visible.iter().map(|i| i.id.as_str()).collect();
+        self.selected.retain(|id| shown.contains(id.as_str()));
+        self.anchor = None;
+    }
+
+    /// Whether clicking selects: select mode is on, or something is already selected.
+    pub fn selecting(&self) -> bool {
+        self.select_mode || !self.selected.is_empty()
+    }
+
+    /// Selects or unselects the item at `index` and makes it the start of the next Shift-click range.
+    pub fn toggle(&mut self, index: usize) {
+        let Some(item) = self.visible.get(index) else { return };
+        if !self.selected.remove(&item.id) {
+            self.selected.insert(item.id.clone());
+        }
+        self.anchor = Some(index);
+    }
+
+    /// Selects everything from the last clicked item to `index`.
+    pub fn select_range(&mut self, index: usize) {
+        let from = self.anchor.unwrap_or(index).min(self.visible.len().saturating_sub(1));
+        let (low, high) = (from.min(index), from.max(index));
+        for item in self.visible.iter().skip(low).take(high.saturating_sub(low) + 1) {
+            self.selected.insert(item.id.clone());
+        }
+        self.anchor = Some(index);
+    }
+
+    /// Selects everything that is shown.
+    pub fn select_all(&mut self) {
+        self.selected = self.visible.iter().map(|i| i.id.clone()).collect();
+    }
+
+    /// Unselects everything and leaves select mode.
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.select_mode = false;
+        self.anchor = None;
+    }
+
+    /// The selected items, in the order the grid shows them.
+    pub fn selected_items(&self) -> Vec<Arc<Item>> {
+        self.visible.iter().filter(|i| self.selected.contains(&i.id)).cloned().collect()
     }
 
     fn layout(&mut self, width: f32, target: f32) {
@@ -127,6 +178,7 @@ enum Action {
     Lock,
     Settings,
     DeepScan,
+    Upload,
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
@@ -135,13 +187,16 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     app.gallery.refresh(&library, oldest_first);
     let mut action = None;
     top_bar(app, ui, &library, &mut action);
+    selection_bar(app, ui);
     status_bar(app, ui, &library, &mut action);
+    selection_keys(app, ui);
     egui::CentralPanel::default().show(ui, |ui| grid(app, ui));
     match action {
         Some(Action::Refresh) => app.check_now(),
         Some(Action::Lock) => app.lock(),
         Some(Action::Settings) => app.show_settings = true,
         Some(Action::DeepScan) => app.begin_scan(true),
+        Some(Action::Upload) => app.pick_files_to_upload(),
         None => {}
     }
 }
@@ -156,6 +211,8 @@ fn filter_chip(ui: &mut egui::Ui, filter: &mut Filter, value: Filter, label: &st
 
 fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
     egui::Panel::top("gallery-top").frame(egui::Frame::new().fill(style::PANEL).inner_margin(egui::Margin::symmetric(14, 8))).show(ui, |ui| {
+        // Everything fits on one line from about this width on; below it the buttons get a line of their own.
+        let narrow = ui.available_width() < 1050.0;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("☁ Cloud Gallery").strong().size(17.0));
             ui.add_space(10.0);
@@ -194,26 +251,103 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mu
                     }
                 });
             }
-            ui.add(egui::TextEdit::singleline(&mut g.search).hint_text("Search names and albums").desired_width(200.0));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("⚙").on_hover_text("Settings").clicked() {
-                    *action = Some(Action::Settings);
+            ui.add(egui::TextEdit::singleline(&mut g.search).hint_text("Search").desired_width(120.0)).on_hover_text("Search names and albums");
+            if !narrow {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right_controls(app, ui, action));
+            }
+        });
+        if narrow {
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right_controls(app, ui, action));
+        }
+    });
+}
+
+/// The buttons and sliders at the right of the top bar, laid out right to left.
+fn right_controls(app: &mut App, ui: &mut egui::Ui, action: &mut Option<Action>) {
+    ui.spacing_mut().slider_width = 60.0;
+        if ui.button("⚙").on_hover_text("Settings").clicked() {
+            *action = Some(Action::Settings);
+        }
+        if ui.button("🔒").on_hover_text("Lock and forget the key").clicked() {
+            *action = Some(Action::Lock);
+        }
+        if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
+            *action = Some(Action::Refresh);
+        }
+        let blocker = app.upload_blocker();
+        let upload = ui.add_enabled(blocker.is_none(), egui::Button::new("⬆"));
+        let upload = match &blocker {
+            None => upload.on_hover_text("Add pictures and videos from this PC to the backup (you can also drop them on the window)"),
+            Some(reason) => upload.on_disabled_hover_text(reason),
+        };
+        if upload.clicked() {
+            *action = Some(Action::Upload);
+        }
+        let select_label = RichText::new("☑").color(if app.gallery.select_mode { Color32::WHITE } else { style::DIM });
+        let select_button = egui::Button::new(select_label).fill(if app.gallery.select_mode { style::ACCENT.gamma_multiply(0.7) } else { Color32::TRANSPARENT });
+        if ui.add(select_button).on_hover_text("Select pictures to save together (Ctrl-click and Shift-click also select)").clicked() {
+            if app.gallery.select_mode {
+                app.gallery.clear_selection();
+            } else {
+                app.gallery.select_mode = true;
+            }
+        }
+        let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
+        if ui.button(order).clicked() {
+            app.settings.oldest_first = !app.settings.oldest_first;
+            app.save_settings();
+        }
+        ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
+}
+
+/// The strip with what is selected and what can be done with it.
+fn selection_bar(app: &mut App, ui: &mut egui::Ui) {
+    if !app.gallery.selecting() {
+        return;
+    }
+    let count = app.gallery.selected.len();
+    let bytes: u64 = app.gallery.visible.iter().filter(|i| app.gallery.selected.contains(&i.id)).map(|i| i.object.plaintext_size).sum();
+    let shown = app.gallery.visible.len();
+    egui::Panel::top("gallery-selection")
+        .frame(egui::Frame::new().fill(style::ACCENT.gamma_multiply(0.25)).inner_margin(egui::Margin::symmetric(14, 6)))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if count == 0 {
+                    ui.label(RichText::new("Click pictures to select them").strong());
+                } else {
+                    ui.label(RichText::new(format!("{count} selected  ·  {}", util::human_size(bytes))).strong());
                 }
-                if ui.button("🔒").on_hover_text("Lock and forget the key").clicked() {
-                    *action = Some(Action::Lock);
+                if count < shown && ui.button(format!("Select all {shown}")).clicked() {
+                    app.gallery.select_all();
                 }
-                if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
-                    *action = Some(Action::Refresh);
+                if ui.button("Cancel").on_hover_text("Unselect everything (Esc)").clicked() {
+                    app.gallery.clear_selection();
                 }
-                let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
-                if ui.button(order).clicked() {
-                    app.settings.oldest_first = !app.settings.oldest_first;
-                    app.save_settings();
-                }
-                ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if count == 1 { "⬇ Save 1 file…".to_owned() } else { format!("⬇ Save {count} files…") };
+                    let busy = app.saving.is_some();
+                    let button = ui.add_enabled(count > 0 && !busy, egui::Button::new(RichText::new(label).strong()).fill(style::ACCENT));
+                    if button.on_hover_text("Choose a folder. Every copy is decrypted and checked; nothing already there is replaced.").clicked() {
+                        app.save_selected();
+                    }
+                });
             });
         });
-    });
+}
+
+/// Ctrl+A selects everything shown, Esc unselects; neither while typing in the search box.
+fn selection_keys(app: &mut App, ui: &egui::Ui) {
+    if ui.ctx().egui_wants_keyboard_input() {
+        return;
+    }
+    let (all, escape) = ui.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::A), i.key_pressed(egui::Key::Escape)));
+    if all {
+        app.gallery.select_mode = true;
+        app.gallery.select_all();
+    } else if escape && app.gallery.selecting() {
+        app.gallery.clear_selection();
+    }
 }
 
 fn status_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
@@ -266,6 +400,11 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     }
     let mut wanted: Vec<Arc<Item>> = Vec::new();
     let mut opened = None;
+    // A click that changes the selection is applied once the list is back in the gallery.
+    let mut select: Option<(usize, bool)> = None;
+    let selecting = app.gallery.selecting();
+    let modifiers = ui.input(|i| i.modifiers);
+    let pointer = ui.input(|i| i.pointer.hover_pos());
     scroll.show_viewport(ui, |ui, viewport| {
         ui.set_height(total_height);
         let origin = ui.min_rect().min;
@@ -294,13 +433,27 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
                             continue;
                         }
                         let item = &visible[index];
-                        let response = ui.interact(rect, ui.scope_id().with(("cell", &item.id)), Sense::click());
-                        paint_cell(ui, &painter, app, item, rect, response.hovered());
+                        let cell_id = ui.scope_id().with(("cell", &item.id));
+                        let response = ui.interact(rect, cell_id, Sense::click());
+                        // The tick box shows while the pointer is over the card or while selecting.
+                        let over = pointer.is_some_and(|p| rect.contains(p));
+                        let show_tick = selecting || over;
+                        let tick = show_tick.then(|| ui.interact(tick_rect(rect), cell_id.with("tick"), Sense::click()));
+                        let selected = app.gallery.selected.contains(&item.id);
+                        paint_cell(ui, &painter, app, item, rect, response.hovered(), selected, show_tick);
                         if app.thumb_needed(&item.id) {
                             wanted.push(Arc::clone(item));
                         }
-                        if response.clicked() {
-                            opened = Some(index);
+                        if tick.as_ref().is_some_and(|t| t.clicked()) {
+                            select = Some((index, modifiers.shift));
+                        } else if response.clicked() {
+                            if modifiers.shift {
+                                select = Some((index, true));
+                            } else if modifiers.command || selecting {
+                                select = Some((index, false));
+                            } else {
+                                opened = Some(index);
+                            }
                         }
                         let mut hover = format!("{}\n{}", item.name(), util::full_date(item.taken_ms()));
                         if let Some(note) = app.thumb_note(&item.id) {
@@ -315,13 +468,24 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
     });
     app.gallery.visible = visible;
     app.gallery.rows = rows;
+    match select {
+        Some((index, true)) => app.gallery.select_range(index),
+        Some((index, false)) => app.gallery.toggle(index),
+        None => {}
+    }
     app.request_thumbs(&wanted);
     if let Some(index) = opened {
         app.open_viewer(ui.ctx(), index);
     }
 }
 
-fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<Item>, rect: Rect, hovered: bool) {
+/// The round tick box in a card's top-left corner.
+fn tick_rect(card: Rect) -> Rect {
+    Rect::from_min_size(card.min + vec2(2.0, 2.0), vec2(32.0, 32.0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<Item>, rect: Rect, hovered: bool, selected: bool, show_tick: bool) {
     let rounding = 8;
     painter.rect_filled(rect, rounding, style::CARD);
     let frame = app.frame;
@@ -348,8 +512,21 @@ fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<
         Some(ThumbSlot::Generating { seen, .. }) => *seen = frame,
         Some(ThumbSlot::Loading { .. }) | None => {}
     }
-    if hovered {
+    if selected {
+        painter.rect_filled(rect, rounding, style::ACCENT.gamma_multiply(0.22));
+        painter.rect_stroke(rect, rounding, Stroke::new(3.0, style::ACCENT), egui::StrokeKind::Inside);
+    } else if hovered {
         painter.rect_stroke(rect, rounding, Stroke::new(2.0, style::ACCENT), egui::StrokeKind::Inside);
+    }
+    if show_tick {
+        let centre = tick_rect(rect).center();
+        if selected {
+            painter.circle_filled(centre, 11.0, style::ACCENT);
+            painter.text(centre, Align2::CENTER_CENTER, "✓", FontId::proportional(14.0), Color32::WHITE);
+        } else {
+            painter.circle_filled(centre, 11.0, Color32::from_black_alpha(110));
+            painter.circle_stroke(centre, 11.0, Stroke::new(2.0, Color32::from_white_alpha(220)));
+        }
     }
     if item.kind() == MediaKind::Video {
         let label = if item.object.metadata.duration_ms > 0 {
@@ -367,7 +544,9 @@ fn paint_cell(ui: &egui::Ui, painter: &egui::Painter, app: &mut App, item: &Arc<
     }
     if !item.listed {
         let galley = painter.layout_no_wrap("NEW".into(), FontId::proportional(10.5), Color32::BLACK);
-        let pill = Rect::from_min_size(rect.left_top() + vec2(6.0, 6.0), galley.size() + vec2(8.0, 4.0));
+        // Bottom right: the top-left corner holds the tick box and the bottom left the video length.
+        let size = galley.size() + vec2(8.0, 4.0);
+        let pill = Rect::from_min_size(rect.right_bottom() - size - vec2(6.0, 6.0), size);
         painter.rect_filled(pill, 8, style::GOOD);
         painter.galley(pill.min + vec2(4.0, 2.0), galley, Color32::BLACK);
     }

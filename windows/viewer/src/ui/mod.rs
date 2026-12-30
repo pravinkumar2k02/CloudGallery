@@ -1,5 +1,6 @@
 //! Drawing the window.
 
+pub mod activity;
 pub mod gallery;
 pub mod settings;
 pub mod setup;
@@ -17,6 +18,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         _ => setup::draw(app, ui),
     }
     settings::draw(app, ui.ctx());
+    activity::draw(app, ui.ctx());
     draw_toasts(app, ui.ctx());
 }
 

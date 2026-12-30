@@ -608,10 +608,18 @@ pub enum FrameError {
     Unreadable(String),
 }
 
+/// A picture from a video and how long the video is.
+pub struct FirstFrame {
+    /// The picture, upright.
+    pub image: ColorImage,
+    /// Length of the video in seconds (0 when the file does not say).
+    pub duration_secs: f64,
+}
+
 struct FrameJob {
     source: Arc<dyn RandomRead>,
     name: String,
-    reply: mpsc::Sender<Result<ColorImage, FrameError>>,
+    reply: mpsc::Sender<Result<FirstFrame, FrameError>>,
 }
 
 /// Longest wait for the first picture of one video.
@@ -648,6 +656,11 @@ fn frame_workers() -> &'static Mutex<mpsc::Sender<FrameJob>> {
 /// A picture from near the start of a video, with no sound and no window. Blocks the caller until
 /// it has one (or fails); at most two videos are worked on at a time, the rest wait their turn.
 pub fn first_frame(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage, FrameError> {
+    first_frame_info(source, name).map(|frame| frame.image)
+}
+
+/// Like [`first_frame`], and says how long the video is.
+pub fn first_frame_info(source: Arc<dyn RandomRead>, name: &str) -> Result<FirstFrame, FrameError> {
     let (reply, answer) = mpsc::channel();
     let sender = frame_workers().lock().map_err(|_| FrameError::Unreadable("the video thread stopped".into()))?.clone();
     sender
@@ -656,7 +669,7 @@ pub fn first_frame(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage
     answer.recv().map_err(|_| FrameError::Unreadable("the video thread stopped".into()))?
 }
 
-fn first_frame_now(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage, FrameError> {
+fn first_frame_now(source: Arc<dyn RandomRead>, name: &str) -> Result<FirstFrame, FrameError> {
     let mut player = VideoPlayer::probe(source, name).map_err(FrameError::Unsupported)?;
     let started = Instant::now();
     let failure = |player: &VideoPlayer, message: String| {
@@ -675,16 +688,17 @@ fn first_frame_now(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage
         }
         std::thread::sleep(Duration::from_millis(25));
     };
+    let duration_secs = player.duration();
     // A second in, so a fade-in from black does not become the thumbnail. If that does not work
     // out in time the first picture will do.
-    if player.duration() >= 3.0 {
+    if duration_secs >= 3.0 {
         player.pause();
         let _ = player.poll_frame();
         player.seek(1.0);
         let seeking = Instant::now();
         while seeking.elapsed() < Duration::from_secs(10) {
-            if let Some(frame) = player.poll_frame() {
-                return Ok(frame);
+            if let Some(image) = player.poll_frame() {
+                return Ok(FirstFrame { image, duration_secs });
             }
             if matches!(player.state(), PlayState::Failed(_)) {
                 break;
@@ -692,5 +706,31 @@ fn first_frame_now(source: Arc<dyn RandomRead>, name: &str) -> Result<ColorImage
             std::thread::sleep(Duration::from_millis(25));
         }
     }
-    Ok(first)
+    Ok(FirstFrame { image: first, duration_secs })
+}
+
+/// A file on this PC, readable at any offset from any thread.
+pub struct LocalFile {
+    file: std::fs::File,
+    len: u64,
+}
+
+impl LocalFile {
+    /// Opens `path` for reading.
+    pub fn open(path: &std::path::Path) -> std::io::Result<Self> {
+        let file = std::fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self { file, len })
+    }
+}
+
+impl RandomRead for LocalFile {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_some(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::windows::fs::FileExt;
+        self.file.seek_read(buf, offset)
+    }
 }
