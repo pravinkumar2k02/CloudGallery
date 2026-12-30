@@ -44,6 +44,7 @@ import app.ptgallery.data.security.KeyBacking
 import app.ptgallery.data.security.ProtectionMode
 import app.ptgallery.data.settings.AppSettings
 import app.ptgallery.data.settings.CheckInterval
+import app.ptgallery.data.settings.LookTiming
 import app.ptgallery.data.settings.ThemeMode
 import app.ptgallery.lock.AuthAvailability
 import app.ptgallery.ui.LocalSystemScreens
@@ -264,10 +265,28 @@ fun NetworkSettingsScreen(viewModel: SettingsViewModel, state: SettingsUiState, 
             "Find files added from the PC", current.findNewUploads,
             { on -> viewModel.update { it.copy(findNewUploads = on) } },
             Modifier.testTag("find-new-uploads"),
-            description = "Files you upload with the Windows program are listed here by themselves, while the app is " +
-                "open (within seconds) and, if backup may run while the app is closed, about once an hour. Uses the network the " +
+            description = "Files you upload with the Windows program are listed here by themselves: while the app is " +
+                "open and, if backup may run while the app is closed, at the times you choose below. Uses the network the " +
                 "backup is allowed to use. Off means they appear only after Restore \u2192 Recovery scan",
         )
+        if (current.findNewUploads) {
+            TimingEditor(
+                "How often to look while the app is open",
+                "A look with nothing new reads one page of the chat. A shorter time shows PC uploads sooner and uses a " +
+                    "little more data and battery.",
+                LookTiming.OPEN, current.uploadsLookOpenSeconds, "look-open",
+            ) { seconds -> viewModel.update { it.copy(uploadsLookOpenSeconds = seconds) } }
+            TimingEditor(
+                "How often to look while the app is closed",
+                if (current.backupWhileClosed) {
+                    "Android won't run a repeating job more often than every 15 minutes, and may run it a little late."
+                } else {
+                    "Used only while \"Back up while the app is closed\" is on. Android won't run a repeating job more " +
+                        "often than every 15 minutes."
+                },
+                LookTiming.CLOSED, current.uploadsLookClosedSeconds, "look-closed",
+            ) { seconds -> viewModel.update { it.copy(uploadsLookClosedSeconds = seconds) } }
+        }
 
         SectionTitle("Check for new files")
         val timerApplies = current.watchesWhileClosed

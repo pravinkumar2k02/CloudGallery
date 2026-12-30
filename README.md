@@ -84,14 +84,17 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   any point, resume it later, or start again. It never marks an unchecked item as missing.
 * **Both keep running with the screen off**, in a foreground service with a *Cancel* action.
 * **Files added from the PC** are listed by themselves. The Windows viewer's upload sends encrypted
-  parts only, no index. While the app is open (a look every 15 seconds, so a new file shows up
-  within about half a minute) and, if backup may run with the app closed, once an hour, the phone
-  reads the chat messages newer than its last look, opens one part of each file it doesn't know
-  with its own key, adds those whose parts are all there, and puts them into the next index it
-  publishes. A file whose parts are still arriving is waited for; another
+  parts only, no index. While the app is open and, if backup may run with the app closed, while it
+  is closed, the phone reads the chat messages newer than its last look, opens one part of each
+  file it doesn't know with its own key, adds those whose parts are all there, and puts them into
+  the next index it publishes. A file whose parts are still arriving is waited for; another
   backup's files, deleted files and damaged ones are left alone. The switch is *Find files added
   from the PC* under *Network, battery and storage → Automatic backup* (on by default); with it
-  off, *Recovery scan* still finds them.
+  off, *Recovery scan* still finds them. **How often it looks is yours to set** right under that
+  switch, separately for the app open (from 10 seconds to an hour; starts at 15 seconds, so a new
+  file shows up within about half a minute) and the app closed (from 15 minutes, which is the
+  least Android allows, to 7 days; starts at one hour). Each has quick choices or any number in
+  seconds, minutes or hours, and a change takes effect at once.
 * **Video player:** full screen, with play/pause in the middle between 10-second buttons.
   Double-tap either half to skip 10 seconds; each further quick tap adds 10 more. Swipe up or
   down on the left half for brightness and on the right half for volume. The *aspect ratio*
@@ -405,6 +408,16 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
+**1.10.1 (phone only; the Windows program stays at 1.10.0):** the phone looks for files added from
+the PC every 15 seconds while the app is open (it was every 4 minutes with a 3 minute minimum), so
+they show within about half a minute, and the times for the open and the closed app are settings
+(*Network, battery and storage → Automatic backup*): from 10 seconds to an hour open, from 15
+minutes to 7 days closed (starts at one hour; it was 6 hours), with quick choices or any number.
+A changed time takes effect at once. Its 7 new tests (`LookTimingTest`) check what is accepted
+and refused, that a damaged settings file cannot make the look race or stall, that the shortest
+time is not swallowed by the finder's own pause, and the editor itself (only a valid time can be
+saved; quick choices and *back to the default* apply at once).
+
 **1.10.0 (published as v1.10.0):** the Windows viewer gained multi-select saving,
 uploading pictures and videos from the PC, a month bubble on its fast-scroll handle, waiting out
 Telegram's "wait N seconds" limit instead of stopping with an error, and a more interactive
@@ -412,20 +425,19 @@ toolbar (Upload menu, Select count, Settings, thumbnail size with Ctrl + mouse w
 app gained *Find files added from the PC*. After that release the Windows viewer was changed again
 (a finished upload shows a short popup instead of a window in the middle of the screen, unless
 something failed; thumbnails load up to 16 at a time from Telegram, with the next two screens
-fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt),
-and the phone app now looks for PC uploads every 15 seconds while open (it was every 4 minutes
-with a 3 minute minimum) and once an hour while closed (it was every 6 hours); that phone change
-is in the source and needs a new APK. The Rust workspace's 110 tests pass (`ptg-core` 33,
+fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt).
+The Rust workspace's 110 tests pass (`ptg-core` 33,
 `ptg-telegram` 15, viewer 62; one more `ptg-core` test is `#[ignore]`d because it regenerates
-fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 243 JVM tests
-(375 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 of them new, in `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
+fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 251 JVM tests
+(382 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 new
+in 1.10.0's `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
 the Windows program's own writer produced (the checked-in fixtures) are listed and match their
 recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
 for a flood wait or a lost connection and carries on, another backup's files are left alone, and a file sent from the PC is listed by the time the open app looks again);
 `assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
 `apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
-`6672edf4`; versionCode 13), and release lint has no errors (two warnings in files this change did
-not touch). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
+`6672edf4`; versionCode 14, versionName 1.10.1), and release lint has no errors (the same two old
+warnings). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
 decrypt the `.ptg` parts the Rust writer produced, including multi-part and empty files.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
 check them byte for byte); uploading pictures and a video to a *folder* showed them in the
@@ -438,7 +450,8 @@ buttons, Ctrl + mouse wheel zoom, Ctrl+, for Settings); uploading two pictures t
 chat, how fast thumbnails now load from the real Telegram (the scheduling rules are unit tested, the
 speed was not measured against the service), and the wait for Telegram's limit against the real service (the retry rules are unit
 tested, and the loading screen's wait note was not seen with a real limit), and the phone
-listing PC uploads on a real phone (the tests use a fake Telegram; the parts come from the
+listing PC uploads on a real phone, and how the new timing fields look on a real phone's screen (they
+are tested through Compose under Robolectric, not seen on a device) (the tests use a fake Telegram; the parts come from the
 phone's own code or from the Windows writer's fixtures, not from a real upload through Telegram).
 
 For **1.9.0** (the Windows viewer and in-app updates), all 362 Kotlin JVM tests pass (app 232,

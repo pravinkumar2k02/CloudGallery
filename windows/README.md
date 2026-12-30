@@ -84,9 +84,9 @@ the phone.
   the chat by hand.
 * The upload writes **parts only, no new index**. This program shows them at once (marked
   **NEW**). **The phone lists them by itself** in versions of the Android app that have the setting
-  *Find files added from the PC* (on by default): while the app is open (a look every 15 seconds), and about
-  once an hour with the app closed if background backup is allowed, it reads the chat messages
-  newer than its last look, opens one part of each file it does not know with its own key, adds the files whose parts
+  *Find files added from the PC* (on by default): while the app is open (it starts at a look every 15 seconds)
+  and with the app closed if background backup is allowed (it starts at once an hour); both times
+  can be changed in that app's settings. It reads the chat messages newer than its last look, opens one part of each file it does not know with its own key, adds the files whose parts
   are all there, and includes them in the next index it publishes. An older app needs *Restore →
   Recovery scan* instead. Writing the phone's index from the PC could race with the phone's own
   and is deliberately not done.

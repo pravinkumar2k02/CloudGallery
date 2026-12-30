@@ -13,6 +13,7 @@ import app.ptgallery.backup.work.BackupScheduler
 import app.ptgallery.core.AppVisibility
 import app.ptgallery.core.SafeLog
 import app.ptgallery.data.settings.AppSettings
+import app.ptgallery.data.settings.LookTiming
 import app.ptgallery.data.settings.SettingsStore
 import app.ptgallery.di.ApplicationScope
 import dagger.Lazy
@@ -53,7 +54,7 @@ class NewUploadsLook @Inject constructor(
     }
 }
 
-/** The look while the app is closed, about once an hour. Only runs where closed-app backup is allowed. */
+/** The look while the app is closed, at the interval chosen in Settings. Only runs where closed-app backup is allowed. */
 @HiltWorker
 class NewUploadsWorker @AssistedInject constructor(
     @Assisted context: Context,
@@ -67,7 +68,10 @@ class NewUploadsWorker @AssistedInject constructor(
     }
 }
 
-/** Keeps the look going: every few seconds while the app is on screen, and (if allowed) hourly while it is closed. */
+/**
+ * Keeps the look going at the times chosen in Settings: while the app is on screen (default every 15
+ * seconds), and (if allowed) while it is closed (default hourly). A changed time takes effect at once.
+ */
 @Singleton
 class NewUploadsScheduler @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -77,54 +81,58 @@ class NewUploadsScheduler @Inject constructor(
     @ApplicationScope private val scope: CoroutineScope,
 ) {
     fun start() {
-        // On screen: a look a moment after the app opens, then every few seconds while it stays open.
+        // On screen: a look a moment after the app opens, then at the chosen interval while it stays open.
         // A look with nothing new costs one page of the chat, so this is cheap.
         scope.launch {
-            settings.settings.map { it.looksWhileOpen }.distinctUntilChanged()
-                .combine(visibility.visible) { on, visible -> on && visible }
+            // The interval to use, or null when no look is wanted; a change restarts the wait.
+            settings.settings.map { if (it.looksWhileOpen) it.openLookMs else null }.distinctUntilChanged()
+                .combine(visibility.visible) { every, visible -> every.takeIf { visible } }
                 .distinctUntilChanged()
-                .collectLatest { watching ->
-                    if (!watching) return@collectLatest
+                .collectLatest { every ->
+                    if (every == null) return@collectLatest
                     delay(OPEN_DELAY_MS)
                     while (true) {
                         look.once()
-                        delay(WHILE_OPEN_MS)
+                        delay(every)
                     }
                 }
         }
-        // Closed: a periodic job, scheduled exactly while it is wanted.
+        // Closed: a periodic job, scheduled exactly while it is wanted and re-timed when the choice changes.
         scope.launch {
-            settings.settings.map { it.looksWhileClosed }.distinctUntilChanged().collect { wanted ->
-                val work = WorkManager.getInstance(context)
-                if (wanted) {
-                    work.enqueueUniquePeriodicWork(
-                        // UPDATE: phones that already have the older, slower schedule move to this one.
-                        NAME, ExistingPeriodicWorkPolicy.UPDATE,
-                        PeriodicWorkRequestBuilder<NewUploadsWorker>(CLOSED_HOURS, TimeUnit.HOURS)
-                            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-                            .build(),
-                    )
-                } else {
-                    work.cancelUniqueWork(NAME)
+            settings.settings.map { if (it.looksWhileClosed) it.closedLookMinutes else null }.distinctUntilChanged()
+                .collect { minutes ->
+                    val work = WorkManager.getInstance(context)
+                    if (minutes != null) {
+                        work.enqueueUniquePeriodicWork(
+                            // UPDATE: an existing schedule (an older version's, or the previous choice) becomes this one.
+                            NAME, ExistingPeriodicWorkPolicy.UPDATE,
+                            PeriodicWorkRequestBuilder<NewUploadsWorker>(minutes, TimeUnit.MINUTES)
+                                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                                .build(),
+                        )
+                    } else {
+                        work.cancelUniqueWork(NAME)
+                    }
                 }
-            }
         }
     }
 
     companion object {
         private const val NAME = "new-uploads"
-        private const val CLOSED_HOURS = 1L
 
         /** Let the screen settle before the first look after the app opens. */
         const val OPEN_DELAY_MS = 3_000L
 
-        /**
-         * How often the open app asks for a look, so a file sent from the PC shows up within about
-         * this long (the PC window looks every 20 seconds too). Not shorter than the finder's own gap.
-         */
+        /** The default for how often the open app asks for a look (the PC window looks every 20 seconds too). */
         const val WHILE_OPEN_MS = 15_000L
     }
 }
+
+/** Milliseconds between looks while the app is open, kept within what [LookTiming.OPEN] allows. */
+val AppSettings.openLookMs: Long get() = LookTiming.clamp(uploadsLookOpenSeconds, LookTiming.OPEN) * 1_000L
+
+/** Minutes between looks while the app is closed, kept within what [LookTiming.CLOSED] allows. */
+val AppSettings.closedLookMinutes: Long get() = LookTiming.clamp(uploadsLookClosedSeconds, LookTiming.CLOSED) / 60
 
 /** The look is wanted while the app is open: the switch is on and a backup exists. */
 val AppSettings.looksWhileOpen: Boolean get() = findNewUploads && cloudBackupEnabled

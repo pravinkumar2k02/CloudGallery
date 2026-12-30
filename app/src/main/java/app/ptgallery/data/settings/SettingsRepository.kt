@@ -114,6 +114,12 @@ data class AppSettings(
      */
     val findNewUploads: Boolean = true,
 
+    /** Seconds between looks for such files while the app is on screen; see [LookTiming.OPEN]. */
+    val uploadsLookOpenSeconds: Long = LookTiming.OPEN.defaultSeconds,
+
+    /** Seconds between looks while the app is closed (needs backup while closed); see [LookTiming.CLOSED]. */
+    val uploadsLookClosedSeconds: Long = LookTiming.CLOSED.defaultSeconds,
+
     // Operational state
     val telegramWasAuthorized: Boolean = false,
     val floodWaitUntilMs: Long = 0,
