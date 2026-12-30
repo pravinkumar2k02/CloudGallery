@@ -408,7 +408,7 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
-**1.10.1 (phone only; the Windows program stays at 1.10.0):** the phone looks for files added from
+**1.10.1 (the phone changed; the Windows program only got the new version number, with the same code as the rebuilt 1.10.0 zip):** the phone looks for files added from
 the PC every 15 seconds while the app is open (it was every 4 minutes with a 3 minute minimum), so
 they show within about half a minute, and the times for the open and the closed app are settings
 (*Network, battery and storage → Automatic backup*): from 10 seconds to an hour open, from 15
