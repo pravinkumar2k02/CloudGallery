@@ -5,6 +5,7 @@ pub mod gallery;
 pub mod settings;
 pub mod setup;
 pub mod style;
+pub mod toolbar;
 pub mod viewer;
 
 use crate::app::{App, Screen};

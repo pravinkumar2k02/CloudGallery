@@ -1093,6 +1093,33 @@ impl App {
         }
     }
 
+    /// Asks for a folder and adds the pictures and videos in it (and its sub-folders) to the confirmation window.
+    pub fn pick_folder_to_upload(&mut self) {
+        if let Some(reason) = self.upload_blocker() {
+            self.toast(reason, true);
+            return;
+        }
+        // Test switch (debug builds only): use this folder without asking.
+        #[cfg(debug_assertions)]
+        let preset = std::env::var_os("CLOUDGALLERY_TEST_UPLOAD_FOLDER").map(std::path::PathBuf::from);
+        #[cfg(not(debug_assertions))]
+        let preset: Option<std::path::PathBuf> = None;
+        let folder = preset
+            .or_else(|| rfd::FileDialog::new().set_title("Choose a folder: every picture and video in it is added to the backup").pick_folder());
+        if let Some(folder) = folder {
+            self.add_to_upload_draft(vec![folder]);
+        }
+    }
+
+    /// Changes the thumbnail size; it is written to the settings file once it stops changing.
+    pub fn set_thumb_size(&mut self, size: f32) {
+        let size = size.clamp(crate::ui::toolbar::MIN_THUMB, crate::ui::toolbar::MAX_THUMB);
+        if (size - self.settings.thumb_size).abs() > f32::EPSILON {
+            self.settings.thumb_size = size;
+            self.gallery.size_saver.touch();
+        }
+    }
+
     /// Adds files (or the pictures and videos inside folders) to the confirmation window.
     pub fn add_to_upload_draft(&mut self, paths: Vec<std::path::PathBuf>) {
         if let Some(reason) = self.upload_blocker() {
@@ -1249,6 +1276,27 @@ impl App {
         }
         if std::env::var("CLOUDGALLERY_TEST_INFO").is_ok() {
             self.info_open = true;
+        }
+        // `file,files,done,total`: shows an upload at that point without sending anything.
+        if let Ok(spec) = std::env::var("CLOUDGALLERY_TEST_FAKE_UPLOAD") {
+            let n: Vec<u64> = spec.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+            if let [file, files, done, total] = n[..] {
+                self.uploading = Some(UploadBatch {
+                    cancel: Arc::default(),
+                    files: files as usize,
+                    progress: Some(upload::Progress {
+                        file: file as usize,
+                        files: files as usize,
+                        name: "Beach sunset.jpg".into(),
+                        step: upload::Step::Sending,
+                        part: 0,
+                        parts: 1,
+                        done,
+                        total,
+                    }),
+                    started: Instant::now(),
+                });
+            }
         }
         if let Ok(index) = std::env::var("CLOUDGALLERY_TEST_OPEN")
             && let Ok(index) = index.parse::<usize>()

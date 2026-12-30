@@ -30,7 +30,13 @@ and is one `.exe` with no installer.
    *device-bound* mode has no passphrase or recovery key, so its backup cannot be opened on a
    PC; that mode exists so that nothing but that phone can read the backup.
 4. Browse. Photos and videos are grouped by month, newest first, with filters for Photos,
-   Videos, Favourites, albums and people, a search box, and a size slider.
+   Videos, Favourites, albums and people, a search box, and a toolbar: **⬆ Upload** (a menu),
+   **☑ Select**, **⟳ Refresh**, the sort order, the thumbnail size (**−**, a slider and **+**;
+   **Ctrl + mouse wheel** over the pictures also zooms, and a double-click on the slider resets it)
+   and **⚙ Settings**. The buttons light up under the pointer and have a tooltip; they show words
+   when the window is wide and only icons when it is narrow, and the toolbar moves to a second line
+   when the window is too narrow for one. Shortcuts: **Ctrl+U** upload, **Ctrl+,** settings,
+   **F5** refresh.
 
 | In the viewer | |
 |---|---|
@@ -44,8 +50,8 @@ and is one `.exe` with no installer.
 
 ### Saving many at once
 
-Click the **☑** button (or click the round tick that appears on a card when you point at it, or
-Ctrl-click a card) to select pictures. **Shift-click** selects everything from the last one you
+Click **☑ Select** (it then shows how many are selected; or click the round tick that appears on a
+card when you point at it, or Ctrl-click a card) to select pictures. **Shift-click** selects everything from the last one you
 clicked, **Ctrl+A** selects everything shown (after the current filter and search), **Esc** clears.
 *Save N files…* asks for a folder and writes each original into it, one after the other, with the
 same checks as *Save copy…*: every part and the whole file's SHA-256 are verified, a file that
@@ -55,7 +61,8 @@ its modified time. **Cancel** stops after deleting the file being written.
 
 ### Adding pictures and videos from the PC
 
-The **⬆** button (or dropping files or folders on the window) lists what you chose, with an
+The **⬆ Upload** menu (*Pictures and videos…* or *A whole folder…*, or Ctrl+U, or dropping files
+or folders on the window) lists what you chose, with an
 optional **album** name, and asks you to confirm. Each file is then encrypted on the PC with your
 backup's key, cut into parts of up to 256 MiB, and sent to the same chat (or put into the same
 folder) the backup is read from, using the same file names and `PTG1 M` caption as the phone. Only

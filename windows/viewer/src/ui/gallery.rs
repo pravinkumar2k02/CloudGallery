@@ -1,6 +1,6 @@
 //! The thumbnail grid.
 
-use super::style;
+use super::{style, toolbar};
 use crate::{
     app::{App, ThumbSlot},
     library::{Item, Library},
@@ -69,6 +69,8 @@ pub struct Gallery {
     last_offset: f32,
     /// When the grid last moved, for the month bubble.
     scroll_moved: Option<Instant>,
+    /// Writes a changed thumbnail size to the settings once it stops changing.
+    pub size_saver: toolbar::SizeSaver,
 }
 
 impl Gallery {
@@ -113,6 +115,11 @@ impl Gallery {
         let shown: HashSet<&str> = self.visible.iter().map(|i| i.id.as_str()).collect();
         self.selected.retain(|id| shown.contains(id.as_str()));
         self.anchor = None;
+    }
+
+    /// How many pictures fit in a row at the current size.
+    pub fn columns(&self) -> usize {
+        self.cols.max(1)
     }
 
     /// Whether clicking selects: select mode is on, or something is already selected.
@@ -197,11 +204,14 @@ impl Gallery {
     }
 }
 
-enum Action {
+pub(super) enum Action {
     Refresh,
     Settings,
     DeepScan,
-    Upload,
+    /// Choose pictures and videos to upload.
+    UploadFiles,
+    /// Choose a folder to upload.
+    UploadFolder,
 }
 
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
@@ -213,12 +223,19 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     selection_bar(app, ui);
     status_bar(app, ui, &library, &mut action);
     selection_keys(app, ui);
+    toolbar::shortcuts(ui, &mut action);
+    match app.gallery.size_saver.due() {
+        Ok(true) => app.save_settings(),
+        Ok(false) => {}
+        Err(wait) => ui.ctx().request_repaint_after(wait),
+    }
     egui::CentralPanel::default().show(ui, |ui| grid(app, ui));
     match action {
         Some(Action::Refresh) => app.check_now(),
         Some(Action::Settings) => app.show_settings = true,
         Some(Action::DeepScan) => app.begin_scan(true),
-        Some(Action::Upload) => app.pick_files_to_upload(),
+        Some(Action::UploadFiles) => app.pick_files_to_upload(),
+        Some(Action::UploadFolder) => app.pick_folder_to_upload(),
         None => {}
     }
 }
@@ -233,8 +250,11 @@ fn filter_chip(ui: &mut egui::Ui, filter: &mut Filter, value: Filter, label: &st
 
 fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mut Option<Action>) {
     egui::Panel::top("gallery-top").frame(egui::Frame::new().fill(style::PANEL).inner_margin(egui::Margin::symmetric(14, 8))).show(ui, |ui| {
-        // Everything fits on one line from about this width on; below it the buttons get a line of their own.
-        let narrow = ui.available_width() < 1010.0;
+        // Everything fits on one line, with words on the buttons, from about this width on; below it the
+        // buttons get a line of their own, and below a smaller width they are icons only.
+        let width = ui.available_width();
+        let narrow = width < ONE_ROW_WIDTH;
+        let labels = !narrow || width >= LABELS_WIDTH;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("☁ Cloud Gallery").strong().size(17.0));
             ui.add_space(10.0);
@@ -275,49 +295,26 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui, library: &Arc<Library>, action: &mu
             }
             ui.add(egui::TextEdit::singleline(&mut g.search).hint_text("Search").desired_width(120.0)).on_hover_text("Search names and albums");
             if !narrow {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right_controls(app, ui, action));
+                ui.add_space(8.0);
+                controls(app, ui, action, labels);
             }
         });
         if narrow {
-            ui.add_space(4.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right_controls(app, ui, action));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| controls(app, ui, action, labels));
         }
     });
 }
 
-/// The buttons and sliders at the right of the top bar, laid out right to left.
-fn right_controls(app: &mut App, ui: &mut egui::Ui, action: &mut Option<Action>) {
-    ui.spacing_mut().slider_width = 60.0;
-    if ui.button("⚙").on_hover_text("Settings").clicked() {
-        *action = Some(Action::Settings);
-    }
-    if ui.button("⟳").on_hover_text("Check for new uploads now (they are also checked every 20 seconds)").clicked() {
-        *action = Some(Action::Refresh);
-    }
-    let blocker = app.upload_blocker();
-    let upload = ui.add_enabled(blocker.is_none(), egui::Button::new("⬆"));
-    let upload = match &blocker {
-        None => upload.on_hover_text("Add pictures and videos from this PC to the backup (you can also drop them on the window)"),
-        Some(reason) => upload.on_disabled_hover_text(reason),
-    };
-    if upload.clicked() {
-        *action = Some(Action::Upload);
-    }
-    let select_label = RichText::new("☑").color(if app.gallery.select_mode { Color32::WHITE } else { style::DIM });
-    let select_button = egui::Button::new(select_label).fill(if app.gallery.select_mode { style::ACCENT.gamma_multiply(0.7) } else { Color32::TRANSPARENT });
-    if ui.add(select_button).on_hover_text("Select pictures to save together (Ctrl-click and Shift-click also select)").clicked() {
-        if app.gallery.select_mode {
-            app.gallery.clear_selection();
-        } else {
-            app.gallery.select_mode = true;
-        }
-    }
-    let order = if app.settings.oldest_first { "Oldest first" } else { "Newest first" };
-    if ui.button(order).clicked() {
-        app.settings.oldest_first = !app.settings.oldest_first;
-        app.save_settings();
-    }
-    ui.add(egui::Slider::new(&mut app.settings.thumb_size, 90.0..=320.0).show_value(false)).on_hover_text("Thumbnail size");
+/// Below this width the buttons are on a second line.
+const ONE_ROW_WIDTH: f32 = 1330.0;
+/// Below this width (on the second line) the buttons show only icons.
+const LABELS_WIDTH: f32 = 720.0;
+
+/// Upload, Select and Refresh from the left, then sorting, thumbnail size and Settings at the right edge.
+fn controls(app: &mut App, ui: &mut egui::Ui, action: &mut Option<Action>, labels: bool) {
+    toolbar::primary(app, ui, action, labels);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| toolbar::view(app, ui, action, labels));
 }
 
 /// The strip with what is selected and what can be done with it.
@@ -406,6 +403,11 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
             ui.label(RichText::new("Nothing matches").size(18.0).color(style::DIM));
         });
         return;
+    }
+    // Ctrl + mouse wheel (or a pinch on a touch pad) over the pictures makes them bigger or smaller.
+    let zoom = ui.input(|i| i.zoom_delta());
+    if zoom != 1.0 && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| ui.max_rect().contains(p)) {
+        app.set_thumb_size(toolbar::zoomed(app.settings.thumb_size, zoom));
     }
     let target = app.settings.thumb_size;
     // The grid and, at the right edge, the strip with the fast-scroll handle.
