@@ -142,7 +142,7 @@ fn welcome(ui: &mut egui::Ui, action: &mut Option<Action>) {
         ui.label(RichText::new("Cloud Gallery").size(34.0).strong());
         ui.label(RichText::new("for Windows").size(16.0).color(style::ACCENT));
         ui.add_space(10.0);
-        dim(ui, "See the photos and videos your phone backed up, on this PC. They are decrypted here with your passphrase or recovery key; nothing is uploaded and nothing is written to disk unless you save a copy.");
+        dim(ui, "See the photos and videos your phone backed up, on this PC. They are decrypted here with your passphrase or recovery key; nothing is written to disk unless you save a copy, and nothing is uploaded unless you add files yourself.");
         ui.add_space(16.0);
         if ui.add_sized([ui.available_width(), 44.0], style::primary("Open from Telegram")).clicked() {
             *action = Some(Action::ChooseTelegram);
@@ -198,7 +198,7 @@ fn credentials(ui: &mut egui::Ui, form: &mut CredentialsForm, action: &mut Optio
 fn login(ui: &mut egui::Ui, form: &mut LoginForm, action: &mut Option<Action>) {
     column(ui, 460.0, |ui| {
         heading(ui, "Sign in to Telegram");
-        dim(ui, "This is the same sign-in as Telegram on another device. The session stays on this PC, protected by your Windows account; Cloud Gallery only reads.");
+        dim(ui, "This is the same sign-in as Telegram on another device. The session stays on this PC, protected by your Windows account. Cloud Gallery reads your backup chat, and posts to it only when you add pictures or videos yourself.");
         ui.add_space(6.0);
         let enabled = !form.busy;
         ui.add_enabled_ui(enabled, |ui| match form.stage.clone() {
