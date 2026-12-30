@@ -180,7 +180,7 @@ fn upload_draft(app: &mut App, ctx: &egui::Context) {
                     });
                     ui.label(
                         RichText::new(
-                            "The phone shows them after Restore → Recovery scan. Files already in the backup are skipped.",
+                            "The phone lists them by itself (newer app versions; an older one needs Restore → Recovery scan). Files already in the backup are skipped.",
                         )
                         .small()
                         .color(style::DIM),
@@ -291,7 +291,7 @@ fn upload_report(app: &mut App, ctx: &egui::Context) {
                 ui.colored_label(style::GOOD, format!("✓ {done} file{} added to the backup", if done == 1 { "" } else { "s" }));
                 ui.label(RichText::new(format!("{} encrypted part{} sent to {}", parts, if parts == 1 { "" } else { "s" }, report.destination)).small().color(style::DIM));
                 ui.add_space(4.0);
-                ui.label("They appear here now. The phone shows them after you open Restore → Recovery scan there.");
+                ui.label("They appear here now. The phone lists them by itself soon (newer app versions); with an older app open Restore → Recovery scan there.");
             }
             if report.cancelled {
                 ui.add_space(4.0);

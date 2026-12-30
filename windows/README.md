@@ -83,10 +83,13 @@ the phone.
   is harmless (the phone ignores an object whose parts are not all there) and can be deleted from
   the chat by hand.
 * The upload writes **parts only, no new index**. This program shows them at once (marked
-  **NEW**). **The phone does not list them automatically**: on the phone open *Restore → Recovery
-  scan*, which finds files in the chat that it did not upload, opens them with the backup's key
-  and adds them to its library. Writing the phone's index from the PC could race with the phone's
-  own and is deliberately not done.
+  **NEW**). **The phone lists them by itself** in versions of the Android app that have the setting
+  *Find files added from the PC* (on by default): while the app is open, and every few hours with
+  the app closed if background backup is allowed, it reads the chat messages newer than its last
+  look, opens one part of each file it does not know with its own key, adds the files whose parts
+  are all there, and includes them in the next index it publishes. An older app needs *Restore →
+  Recovery scan* instead. Writing the phone's index from the PC could race with the phone's own
+  and is deliberately not done.
 * Uploading needs the backup's key slots (a passphrase or recovery key stored in the backup), so it
   isn't offered for a device-bound backup, which a PC could not open anyway.
 **Finding your place.** A handle at the right edge shows where you are in the library. Drag it, or

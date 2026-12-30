@@ -100,7 +100,7 @@ Delete the exe and that folder to remove it completely.
    decrypted original; the tick button selects many pictures to save together.
 4. The up-arrow button (or dropping files on the window) adds pictures and videos from this PC
    to the backup: they are encrypted here and sent to the same place. The phone lists them
-   after Restore > Recovery scan.
+   by themselves (newer app versions), or after Restore > Recovery scan.
 
 It never changes or deletes anything that is already in your backup.
 
