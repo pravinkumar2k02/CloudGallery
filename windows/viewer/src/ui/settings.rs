@@ -57,7 +57,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) {
                 let _ = std::process::Command::new("explorer").arg(app.data.path()).spawn();
             }
             if ui.button("Check for a newer version").clicked() {
-                ctx.open_url(egui::OpenUrl::new_tab("https://github.com/pravinkumar2k02/CloudGallery/releases/latest"));
+                crate::util::open_web_page("https://github.com/pravinkumar2k02/CloudGallery/releases/latest");
             }
         });
         ui.label(RichText::new("Dates and times are shown in this PC's time zone.").small().color(style::DIM));

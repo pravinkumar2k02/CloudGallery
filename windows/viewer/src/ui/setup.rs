@@ -165,7 +165,7 @@ fn credentials(ui: &mut egui::Ui, form: &mut CredentialsForm, action: &mut Optio
         ui.label("2. Choose “API development tools” and create an application (any name).");
         ui.label("3. Copy the two values here.");
         if ui.link("Open my.telegram.org").clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab("https://my.telegram.org/apps"));
+            crate::util::open_web_page("https://my.telegram.org/apps");
         }
         ui.add_space(8.0);
         egui::Grid::new("credentials").num_columns(2).spacing([12.0, 10.0]).show(ui, |ui| {

@@ -1,9 +1,36 @@
 //! Small formatting helpers.
 
-use windows::Win32::{
-    Foundation::{FILETIME, SYSTEMTIME},
-    System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+use windows::{
+    Win32::{
+        Foundation::{FILETIME, SYSTEMTIME},
+        System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
+        UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    },
+    core::{HSTRING, w},
 };
+
+/// Whether `url` is an ordinary secure web address that is fine to hand to the browser.
+pub fn is_web_address(url: &str) -> bool {
+    url.len() > "https://".len()
+        && url.len() <= 2048
+        && url.starts_with("https://")
+        && url.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Opens a secure web page in the user's default browser. Returns whether Windows accepted it.
+///
+/// egui's own `open_url` does nothing here, because the build leaves out its browser support
+/// (it pulls in another crate), so links go through the Windows shell instead.
+pub fn open_web_page(url: &str) -> bool {
+    if !is_web_address(url) {
+        return false;
+    }
+    // SAFETY: both strings are valid, NUL-terminated wide strings that outlive the call, and no
+    // window handle or working directory is passed.
+    let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), None, None, SW_SHOWNORMAL) };
+    // ShellExecuteW reports success with a value above 32.
+    result.0 as isize > 32
+}
 
 /// A calendar date and time of day.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -150,6 +177,18 @@ mod tests {
         assert_eq!(clock(65.4), "1:05");
         assert_eq!(clock(3723.0), "1:02:03");
         assert_eq!(month_heading(0), "Unknown date");
+    }
+
+    #[test]
+    fn only_secure_web_addresses_are_opened() {
+        assert!(is_web_address("https://my.telegram.org/apps"));
+        assert!(!is_web_address("http://my.telegram.org/apps"));
+        assert!(!is_web_address("https://"));
+        assert!(!is_web_address("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_web_address("calc.exe"));
+        assert!(!is_web_address("https://example.com/a b"));
+        assert!(!is_web_address("https://example.com/\r\nx"));
+        assert!(!open_web_page("calc.exe"));
     }
 
     #[test]
