@@ -81,6 +81,7 @@ Apache-2.0. There is no copyleft code in the program.
 | RustCrypto: aes-gcm, argon2, hkdf, hmac, sha2 | see `windows/Cargo.lock` | MIT OR Apache-2.0 |
 | image | 0.25 | MIT OR Apache-2.0 |
 | rfd | 0.18 | MIT |
+| arboard, clipboard-win (copy and paste) | 3.7 / 5.5 | MIT OR Apache-2.0 / BSL-1.0 |
 | tokio | 1 | MIT |
 | windows, windows-core | 0.101 | MIT OR Apache-2.0 |
 | serde, serde_json, thiserror, zeroize, log | 1 / 2 | MIT OR Apache-2.0 |
