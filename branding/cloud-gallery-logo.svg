@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Cloud Gallery">
+  <title>Cloud Gallery</title>
+  <!-- A cloud holding a photograph (mountains and a sun), with the padlock of the encrypted backup. -->
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2F86D6"/>
+      <stop offset="1" stop-color="#103C6E"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EAF4FF"/>
+      <stop offset="1" stop-color="#BFDDFA"/>
+    </linearGradient>
+    <!-- The cloud's outline, pulled in a little: the picture sits inside a white rim. -->
+    <clipPath id="picture">
+      <circle cx="86" cy="148" r="35"/>
+      <circle cx="128" cy="120" r="45"/>
+      <circle cx="176" cy="144" r="33"/>
+      <rect x="51" y="151" width="158" height="32" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <rect width="256" height="256" rx="58" fill="url(#sea)"/>
+
+  <!-- The cloud -->
+  <g fill="#FFFFFF">
+    <circle cx="86" cy="148" r="42"/>
+    <circle cx="128" cy="120" r="52"/>
+    <circle cx="176" cy="144" r="40"/>
+    <rect x="44" y="144" width="172" height="46" rx="23"/>
+  </g>
+
+  <!-- The picture inside it -->
+  <g clip-path="url(#picture)">
+    <rect x="0" y="0" width="256" height="256" fill="url(#sky)"/>
+    <circle cx="158" cy="102" r="12" fill="#FFB938"/>
+    <path d="M100,200 L144,138 L214,200 Z" fill="#7DB8F0"/>
+    <path d="M20,200 L92,112 L164,200 Z" fill="#2C7BC9"/>
+    <path d="M92,112 L106,129 L98,125 L92,134 L85,124 L77,129 Z" fill="#FFFFFF"/>
+  </g>
+
+  <!-- The padlock, outlined in the background colour so it stands out from the cloud -->
+  <path d="M184,172 V160 a13,13 0 0 1 26,0 V172" fill="none" stroke="#123F72" stroke-width="20" stroke-linecap="round"/>
+  <rect x="170" y="168" width="50" height="46" rx="10" fill="#123F72" stroke="#123F72" stroke-width="12"/>
+  <path d="M184,172 V160 a13,13 0 0 1 26,0 V172" fill="none" stroke="#FFD166" stroke-width="8" stroke-linecap="round"/>
+  <rect x="170" y="168" width="50" height="46" rx="10" fill="#FFD166"/>
+  <circle cx="195" cy="188" r="6" fill="#123F72"/>
+  <rect x="192" y="189" width="6" height="14" rx="3" fill="#123F72"/>
+</svg>
