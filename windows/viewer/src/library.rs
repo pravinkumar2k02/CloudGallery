@@ -195,16 +195,42 @@ pub fn visible(mut items: Vec<Item>, deleted: &HashSet<String>) -> Vec<Item> {
     items
 }
 
+/// Where [`load_library_keeping`] may look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// Anything that is needed is fetched.
+    Everything,
+    /// Only what the file list already holds: nothing is downloaded or looked up, so it is instant.
+    /// Fails if the list holds no catalog; uploads whose header was never read are left out.
+    KeptOnly,
+}
+
 /// Loads the library for an unlocked vault. Blocking: run it on a blocking task.
 pub fn load_library(
     source: &Source,
     entries: &[FileEntry],
     vault: &VaultKey,
     handle: &Handle,
-    mut progress: impl FnMut(Stage),
+    progress: impl FnMut(Stage),
 ) -> Res<Library> {
+    load_library_keeping(source, entries, vault, handle, Reading::Everything, progress).map(|(library, _)| library)
+}
+
+/// [`load_library`], also returning every file it used (the scan's plus those it looked up) with
+/// the catalog and new-upload headers kept in them, ready to be saved for the next start.
+pub fn load_library_keeping(
+    source: &Source,
+    entries: &[FileEntry],
+    vault: &VaultKey,
+    handle: &Handle,
+    reading: Reading,
+    mut progress: impl FnMut(Stage),
+) -> Res<(Library, Vec<FileEntry>)> {
     let vault_id = to_hex(vault.id());
-    let mine: Vec<CatalogRef> = catalogs(entries).into_iter().filter(|c| c.vault_id == vault_id).collect();
+    let mine: Vec<CatalogRef> = catalogs(entries)
+        .into_iter()
+        .filter(|c| c.vault_id == vault_id && (reading == Reading::Everything || c.entry.kept().is_some()))
+        .collect();
     if mine.is_empty() {
         return Err(AppError::msg("no catalog of this backup was found in the chosen place"));
     }
@@ -216,9 +242,10 @@ pub fn load_library(
         let attempt = source
             .open(&candidate.entry, Purpose::Stream, handle)
             .and_then(|file| read_all(file.as_ref()))
-            .and_then(|bytes| open_catalog(&bytes, vault).map_err(AppError::from));
+            .and_then(|bytes| Ok((open_catalog(&bytes, vault)?, bytes)));
         match attempt {
-            Ok(done) => {
+            Ok((done, bytes)) => {
+                candidate.entry.keep(bytes);
                 opened = Some(done);
                 break;
             }
@@ -237,17 +264,25 @@ pub fn load_library(
         .flat_map(|o| o.parts.iter())
         .filter(|p| !have.contains(p.file_name.as_str()))
         .collect();
-    if !absent.is_empty() {
+    if !absent.is_empty() && reading == Reading::Everything {
         progress(Stage::Locating { done: 0, total: absent.len() });
         let found = handle.block_on(source.fetch_listed(&absent, |done, total| progress(Stage::Locating { done, total })))?;
         progress(Stage::Locating { done: absent.len(), total: absent.len() });
         files.extend(found);
     }
+    let listed_ids: HashSet<&str> = catalog.objects.iter().map(|o| o.object_id.as_str()).collect();
+    // What gets saved must not grow with every index the phone writes: older catalogs are dropped,
+    // and so are the kept headers of uploads this catalog now lists (it says all about them).
+    files.retain(|f| !matches!(&f.parsed, Parsed::Catalog { vault_id: v, sequence } if *v == vault_id && *sequence < catalog.sequence));
+    for file in &mut files {
+        if matches!(&file.parsed, Parsed::MediaPart { object_id, .. } if listed_ids.contains(object_id.as_str())) {
+            file.drop_kept();
+        }
+    }
     let by_name = newest_by_name(&files);
 
     let mut items: Vec<Item> = Vec::new();
     let mut missing = 0usize;
-    let listed_ids: HashSet<&str> = catalog.objects.iter().map(|o| o.object_id.as_str()).collect();
     for object in &catalog.objects {
         let mut parts: Vec<(u32, FileEntry)> = Vec::new();
         for part in &object.parts {
@@ -280,8 +315,11 @@ pub fn load_library(
         }
     }
     let deleted: HashSet<String> = catalog.tombstones.iter().map(|t| t.object_id.clone()).collect();
-    let candidates: Vec<(String, Vec<(u32, FileEntry)>)> =
-        unlisted_parts.into_iter().filter(|(id, parts)| !deleted.contains(id) && parts.iter().any(|(i, _)| *i == 0)).collect();
+    let candidates: Vec<(String, Vec<(u32, FileEntry)>)> = unlisted_parts
+        .into_iter()
+        .filter(|(id, _)| !deleted.contains(id))
+        .filter(|(_, parts)| parts.iter().any(|(i, part)| *i == 0 && (reading == Reading::Everything || part.kept().is_some())))
+        .collect();
     let total = candidates.len();
     progress(Stage::CheckingNewUploads { done: 0, total });
     let discovered = std::thread::scope(|scope| {
@@ -319,7 +357,7 @@ pub fn load_library(
         .filter(|p| !p.object_ids.is_empty())
         .collect();
 
-    Ok(Library {
+    let library = Library {
         vault: vault.clone(),
         vault_id,
         items: items.into_iter().map(Arc::new).collect(),
@@ -329,7 +367,8 @@ pub fn load_library(
         unlisted,
         missing,
         deleted,
-    })
+    };
+    Ok((library, files))
 }
 
 /// What a look for new uploads turned up.
@@ -407,6 +446,7 @@ fn discover(source: &Source, vault: &VaultKey, handle: &Handle, id: &str, parts:
     if described.object.object_id != id {
         return None;
     }
+    first.keep(prefix);
     let mut ordered: Vec<Option<FileEntry>> = vec![None; described.header.part_count as usize];
     for (index, entry) in parts {
         if let Some(slot) = ordered.get_mut(*index as usize) {

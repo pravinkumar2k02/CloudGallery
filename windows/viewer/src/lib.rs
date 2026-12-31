@@ -8,6 +8,7 @@ pub mod images;
 pub mod jobs;
 pub mod library;
 pub mod mp4;
+pub mod saved;
 pub mod secure;
 pub mod source;
 pub mod thumbs;

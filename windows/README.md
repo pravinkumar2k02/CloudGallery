@@ -38,6 +38,14 @@ and is one `.exe` with no installer.
    when the window is too narrow for one. Shortcuts: **Ctrl+U** upload, **Ctrl+,** settings,
    **F5** refresh.
 
+**The next start is immediate.** The loading screens are for the first time only, while the
+program finds your backup. It then keeps the list of its files, and later starts show the gallery
+from that list at once, even without a connection (pictures not looked at before need one). What
+changed meanwhile is fetched behind the open gallery: new uploads within seconds, and the phone's
+edits and deletions when it has written a new index. The passphrase is asked for at each start
+unless you tick *Keep this PC unlocked*. *Settings → Reload the backup* reads everything again,
+with the loading screens.
+
 | In the viewer | |
 |---|---|
 | Open | Click a thumbnail |
@@ -103,8 +111,8 @@ doesn't list yet is discovered from the file itself and marked **NEW**.
 the phone made meanwhile every 20 seconds (one small request to Telegram when nothing is new)
 and adds them without reloading; the **⟳** button looks right now. This is polling, not an
 instant push, so allow up to about 20 seconds after the phone finishes an upload. Edits and
-deletions made on the phone only show after *Settings → Reload the backup*, because they live in
-the phone's index; the program tells you when the phone has written a newer one.
+deletions made on the phone live in the phone's index; when the phone has written a newer one, the
+program reads it and updates the gallery in place.
 
 ### What it shows and what it doesn't
 
@@ -139,6 +147,7 @@ set `CLOUDGALLERY_DATA` to choose another). *Settings → Open data folder* show
 | `settings.json` | Source, chosen chat, thumbnail size; no secrets |
 | `telegram-session.bin` | The Telegram login, protected with Windows DPAPI |
 | `telegram-api-hash.bin` | Your *api_hash*, protected with DPAPI |
+| `file-list.bin` | Where the backup's files are in Telegram, with the index as the phone encrypted it; protected with DPAPI |
 | `cache\<vault id>\` | Thumbnails, encrypted with a key derived from your vault key |
 | `remembered-vault-key.bin` | Only if you tick *Keep this PC unlocked*; protected with DPAPI |
 
@@ -188,8 +197,9 @@ printed in `windows\target\demo-vault\manifest.json` (test data only).
 
 Debug builds (not the release exe) read a few environment variables to drive the UI for
 screenshots: `CLOUDGALLERY_TEST_PASSPHRASE`, `_FILTER`, `_SEARCH`, `_THUMB`, `_INFO`, `_OPEN`,
-`_SAVE_DIR` (save here instead of asking for a folder) and `_UPLOAD_FILES` (`;`-separated files to
-upload instead of opening the file dialog). They are compiled out of release builds.
+`_SAVE_DIR` (save here instead of asking for a folder), `_UPLOAD_FILES` (`;`-separated files to
+upload instead of opening the file dialog) and `_SAVED_LIST` (keep the file list for a folder too,
+so the instant start can be tried without Telegram). They are compiled out of release builds.
 
 ### Files this program writes, checked by the phone's code
 

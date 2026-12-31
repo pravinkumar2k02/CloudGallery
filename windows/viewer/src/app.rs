@@ -4,7 +4,8 @@ use crate::{
     config::{DataDir, Settings, SourceChoice},
     error::{AppError, Res},
     jobs::{self, Event, Jobs, ThumbOutcome},
-    library::{self, CatalogRef, Item, Library, Stage},
+    library::{self, CatalogRef, Item, Library, Reading, Stage},
+    saved::{self, Saver},
     secure::Dpapi,
     source::{FileEntry, Source},
     thumbs::{self, ThumbCache},
@@ -209,6 +210,9 @@ pub struct App {
     pub upload_draft: Option<UploadDraft>,
     /// What the last upload did, until the user closes the note about it.
     pub upload_report: Option<upload::Report>,
+    /// The file list is the one saved last time, not from a scan in this session.
+    from_saved: bool,
+    saver: Arc<Saver>,
     pub show_settings: bool,
     pub info_open: bool,
     pub next_token: u64,
@@ -231,15 +235,15 @@ struct LiveState {
     manual: bool,
     /// Objects already tried, with the number of part files known then.
     attempted: HashMap<String, usize>,
-    /// The "phone wrote a newer index" note was shown.
-    told_about_catalog: bool,
+    /// The newest catalog a quiet rebuild was started for, so a damaged one is not tried for ever.
+    tried_catalog: i64,
     /// Objects this app uploaded itself; their arrival needs no "new item" popup after the upload's own.
     own_uploads: HashSet<String>,
 }
 
 impl LiveState {
     fn new() -> Self {
-        Self { busy: false, last: Instant::now(), manual: false, attempted: HashMap::new(), told_about_catalog: false, own_uploads: HashSet::new() }
+        Self { busy: false, last: Instant::now(), manual: false, attempted: HashMap::new(), tried_catalog: 0, own_uploads: HashSet::new() }
     }
 }
 
@@ -285,6 +289,8 @@ impl App {
             uploading: None,
             upload_draft: None,
             upload_report: None,
+            from_saved: false,
+            saver: Arc::default(),
             show_settings: false,
             info_open: false,
             next_token: 1,
@@ -302,14 +308,71 @@ impl App {
             SourceChoice::None => self.screen = Screen::Welcome,
             SourceChoice::Folder(path) => {
                 if path.is_dir() {
-                    self.source = Some(Source::Folder(path));
-                    self.begin_scan(false);
+                    if !self.open_saved() {
+                        self.source = Some(Source::Folder(path));
+                        self.begin_scan(false);
+                    }
                 } else {
                     self.screen = Screen::Welcome;
                 }
             }
-            SourceChoice::Telegram => self.connect_telegram(),
+            SourceChoice::Telegram => {
+                if !self.open_saved() {
+                    self.connect_telegram();
+                }
+            }
         }
+    }
+
+    /// Which saved file list belongs to the chosen source: the one of the Telegram chat. A folder
+    /// is quick to read as it is, so none is kept for it.
+    fn list_key(&self) -> Option<i64> {
+        match self.settings.source {
+            SourceChoice::Telegram => self.settings.chat_id,
+            // Test switch (debug builds only): keep a list for a folder too, to try the whole flow without Telegram.
+            SourceChoice::Folder(_) if cfg!(debug_assertions) && std::env::var_os("CLOUDGALLERY_TEST_SAVED_LIST").is_some() => Some(0),
+            _ => None,
+        }
+    }
+
+    /// Opens the gallery (or asks for the passphrase) from the file list saved last time, with
+    /// nothing asked of Telegram first. False when there is no usable list, so the backup has to be
+    /// read the long way.
+    fn open_saved(&mut self) -> bool {
+        let Some(key) = self.list_key() else { return false };
+        let Some(files) = saved::load(&self.data, key) else { return false };
+        let Some(newest) = library::catalogs(&files).into_iter().find(|c| c.entry.kept().is_some()) else { return false };
+        let (source, client) = match &self.settings.source {
+            SourceChoice::Folder(path) => (Source::Folder(path.clone()), None),
+            _ => {
+                let Some(client) = self.telegram.clone().or_else(|| self.telegram_client()) else { return false };
+                (Source::Telegram { client: Arc::clone(&client), chat: key }, Some(client))
+            }
+        };
+        let Ok(header) = library::read_catalog_header(&source, &newest, &self.jobs.handle()) else { return false };
+        self.source = Some(source);
+        self.entries = Arc::new(files);
+        self.from_saved = true;
+        // In place before the gallery opens: if the list turns out unusable, a full scan needs it.
+        if let Some(client) = &client {
+            self.telegram = Some(Arc::clone(client));
+        }
+        self.use_header(newest, header);
+        if let Some(client) = client {
+            // The sign-in may have been ended from another device meanwhile; find out without waiting for it.
+            let jobs = self.jobs.clone();
+            self.jobs.spawn(async move {
+                jobs.send(Event::SignInChecked(client.is_authorized().await.map_err(AppError::from)));
+            });
+        }
+        true
+    }
+
+    /// A connection with the saved credentials (made when first used), if there are any.
+    fn telegram_client(&self) -> Option<Arc<TelegramClient>> {
+        let (api_id, api_hash) = (self.settings.api_id?, self.data.load_api_hash()?);
+        let _inside_runtime = self.jobs.runtime.enter();
+        Some(Arc::new(TelegramClient::connect(&ApiCredentials { api_id, api_hash }, &self.data.session_file(), Arc::new(Dpapi))))
     }
 
     // ---------------------------------------------------------------- helpers
@@ -373,22 +436,18 @@ impl App {
         self.entries = Arc::new(Vec::new());
         self.gallery = Gallery::default();
         self.source = None;
+        self.from_saved = false;
     }
 
     // ---------------------------------------------------------------- Telegram
 
     pub fn connect_telegram(&mut self) {
-        let api_hash = self.data.load_api_hash();
-        let (Some(api_id), Some(api_hash)) = (self.settings.api_id, api_hash) else {
+        let Some(client) = self.telegram_client() else {
             self.screen = Screen::Credentials(CredentialsForm {
                 api_id: self.settings.api_id.map(|i| i.to_string()).unwrap_or_default(),
                 ..Default::default()
             });
             return;
-        };
-        let client = {
-            let _inside_runtime = self.jobs.runtime.enter();
-            Arc::new(TelegramClient::connect(&ApiCredentials { api_id, api_hash }, &self.data.session_file(), Arc::new(Dpapi)))
         };
         self.telegram = Some(Arc::clone(&client));
         self.busy("Connecting to Telegram", "Checking your saved sign-in…");
@@ -466,6 +525,7 @@ impl App {
         }
         self.data.forget_telegram();
         self.data.forget_vault_key();
+        self.saver.forget(&self.data);
         self.settings.chat_id = None;
         self.settings.chat_title = None;
         self.settings.remember_unlock = false;
@@ -504,6 +564,7 @@ impl App {
             Err(error) => return self.problem("Could not look for your backup", error.to_string(), false),
         };
         self.entries = Arc::new(entries);
+        self.from_saved = false;
         let catalogs = library::catalogs(&self.entries);
         let Some(newest) = catalogs.first().cloned() else {
             let (where_, deep) = match &self.source {
@@ -539,6 +600,11 @@ impl App {
         };
         let newest = library::catalogs(&self.entries).into_iter().next();
         let Some(newest) = newest else { return };
+        self.use_header(newest, header);
+    }
+
+    /// Opens the gallery with a key already held, or asks for one.
+    fn use_header(&mut self, newest: CatalogRef, header: SealedHeader) {
         let vault_id = header.header.vault_id;
         self.catalog_header = Some((newest, header));
 
@@ -629,21 +695,32 @@ impl App {
 
     fn begin_library(&mut self, vault: VaultKey) {
         let Some(source) = self.source.clone() else { return };
-        self.busy("Opening your gallery", "Decrypting the catalog…");
         self.vault = Some(vault.clone());
+        if self.from_saved {
+            // Everything needed is in the saved list, so this takes no time and shows no waiting screen.
+            match library::load_library_keeping(&source, &self.entries, &vault, &self.jobs.handle(), Reading::KeptOnly, |_| {}) {
+                Ok(loaded) => return self.on_library(Ok(loaded)),
+                Err(error) => {
+                    log::warn!("the saved file list could not be used: {error}");
+                    return self.begin_scan(false);
+                }
+            }
+        }
+        self.busy("Opening your gallery", "Decrypting the catalog…");
         let entries = Arc::clone(&self.entries);
         self.jobs.blocking(move |jobs| {
             let progress_jobs = jobs.clone();
-            let result = library::load_library(&source, &entries, &vault, &jobs.handle(), move |stage| {
+            let result = library::load_library_keeping(&source, &entries, &vault, &jobs.handle(), Reading::Everything, move |stage| {
                 progress_jobs.send(Event::LibraryStage(stage));
             });
             jobs.send(Event::Library(result));
         });
     }
 
-    fn on_library(&mut self, result: Res<Library>) {
+    fn on_library(&mut self, result: Res<(Library, Vec<FileEntry>)>) {
         match result {
-            Ok(library) => {
+            Ok((library, files)) => {
+                self.entries = Arc::new(files);
                 self.thumb_cache = ThumbCache::new(&self.data, &library.vault).map(Arc::new);
                 self.reset_thumbs();
                 self.live = LiveState::new();
@@ -651,6 +728,12 @@ impl App {
                 self.library = Some(Arc::new(library));
                 self.viewer = None;
                 self.screen = Screen::Gallery;
+                if self.from_saved {
+                    // Look at once for what arrived while the program was closed.
+                    self.look_again_soon();
+                } else {
+                    self.save_file_list();
+                }
                 #[cfg(debug_assertions)]
                 {
                     self.test_hooks_pending = true;
@@ -676,7 +759,21 @@ impl App {
         self.vault = None;
         self.reset_thumbs();
         self.thumb_cache = None;
-        self.begin_scan(false);
+        if !self.open_saved() {
+            self.begin_scan(false);
+        }
+    }
+
+    /// Saves the file list for the next start, on a background thread.
+    fn save_file_list(&self) {
+        let (Some(chat), Some(_)) = (self.list_key(), &self.source) else { return };
+        let (saver, data, files) = (Arc::clone(&self.saver), self.data.clone(), Arc::clone(&self.entries));
+        let ticket = saver.ticket();
+        self.jobs.blocking(move |_| {
+            if let Err(error) = saver.save(ticket, &data, chat, &files) {
+                log::warn!("the file list could not be saved: {error}");
+            }
+        });
     }
 
     // ---------------------------------------------------------------- thumbnails and viewing
@@ -712,10 +809,15 @@ impl App {
     /// Looks for new uploads right now instead of waiting for the timer.
     pub fn check_now(&mut self) {
         self.live.manual = true;
-        self.live.last = Instant::now().checked_sub(LIVE_INTERVAL).unwrap_or_else(Instant::now);
+        self.look_again_soon();
         if self.live.busy {
             self.toast("Already looking for new uploads…", false);
         }
+    }
+
+    /// Makes the next look for new uploads due now.
+    fn look_again_soon(&mut self) {
+        self.live.last = Instant::now().checked_sub(LIVE_INTERVAL).unwrap_or_else(Instant::now);
     }
 
     fn tick_live(&mut self, ctx: &egui::Context) {
@@ -757,8 +859,12 @@ impl App {
             }
         };
         self.live.attempted.extend(update.attempted);
+        let changed = !update.new_entries.is_empty() || !update.items.is_empty();
         if !update.new_entries.is_empty() {
             Arc::make_mut(&mut self.entries).extend(update.new_entries);
+        }
+        if changed {
+            self.save_file_list();
         }
         let found = update.items.len();
         // The upload popup already told about files sent from this PC; only others are news.
@@ -776,9 +882,61 @@ impl App {
         } else if manual {
             self.toast("No new uploads", false);
         }
-        if update.newer_catalog.is_some() && !self.live.told_about_catalog {
-            self.live.told_about_catalog = true;
-            self.toast("The phone updated its index. Settings → Reload the backup applies edits and deletions.", false);
+        self.apply_newer_catalog();
+    }
+
+    /// When the phone has written a catalog newer than the one in use, rebuilds the gallery from it
+    /// behind the one on screen, which applies the phone's edits, deletions and albums.
+    fn apply_newer_catalog(&mut self) {
+        let (Some(source), Some(library)) = (self.source.clone(), self.library.clone()) else { return };
+        let newest = library::catalogs(&self.entries).into_iter().filter(|c| c.vault_id == library.vault_id).map(|c| c.sequence).max();
+        let Some(newest) = newest.filter(|s| *s > library.catalog_sequence && *s > self.live.tried_catalog) else { return };
+        self.live.tried_catalog = newest;
+        // No look for new uploads runs beside this one; its answer would be for the old gallery.
+        self.live.busy = true;
+        let entries = Arc::clone(&self.entries);
+        let base = Arc::as_ptr(&library) as usize;
+        self.jobs.blocking(move |jobs| {
+            let handle = jobs.handle();
+            let result = library::load_library_keeping(&source, &entries, &library.vault, &handle, Reading::Everything, |_| {})
+                .and_then(|(loaded, files)| {
+                    let used = library::catalogs(&files)
+                        .into_iter()
+                        .find(|c| c.vault_id == loaded.vault_id && c.sequence == loaded.catalog_sequence)
+                        .ok_or_else(|| AppError::msg("the catalog that was read is not in the list"))?;
+                    let header = library::read_catalog_header(&source, &used, &handle)?;
+                    Ok(Box::new((loaded, files, header)))
+                });
+            jobs.send(Event::Reloaded { base, result });
+        });
+    }
+
+    fn on_reloaded(&mut self, base: usize, result: Res<Box<(Library, Vec<FileEntry>, SealedHeader)>>) {
+        self.live.busy = false;
+        if self.library.as_ref().map(|l| Arc::as_ptr(l) as usize) != Some(base) {
+            return; // locked, or loaded again by hand, meanwhile
+        }
+        match result {
+            Ok(loaded) => {
+                let (library, files, header) = *loaded;
+                self.entries = Arc::new(files);
+                // Uploads from this PC use the newest key slots (the passphrase may have changed).
+                let used = library::catalogs(&self.entries)
+                    .into_iter()
+                    .find(|c| c.vault_id == library.vault_id && c.sequence == library.catalog_sequence);
+                if let Some(used) = used {
+                    self.catalog_header = Some((used, header));
+                }
+                self.library = Some(Arc::new(library));
+                // Uploads the new catalog does not list yet are read again by the next look.
+                self.live.attempted.clear();
+                self.look_again_soon();
+                self.save_file_list();
+            }
+            Err(error) => {
+                log::warn!("reading the newer catalog failed: {error}");
+                self.live.tried_catalog = 0; // try again at the next look
+            }
         }
     }
 
@@ -938,6 +1096,19 @@ impl App {
                 }
             }
             Event::Library(result) => self.on_library(result),
+            Event::Reloaded { base, result } => self.on_reloaded(base, result),
+            Event::SignInChecked(Ok(true)) => {}
+            Event::SignInChecked(Ok(false)) => {
+                // Signed out from another device: nothing saved is shown to someone no longer signed in.
+                self.reset_session_state();
+                self.handle(ctx, Event::Authorized(Ok(false)));
+            }
+            Event::SignInChecked(Err(error)) => {
+                log::warn!("could not reach Telegram: {error}");
+                if self.from_saved {
+                    self.toast("Telegram cannot be reached, so this is the list saved on this PC", false);
+                }
+            }
             Event::Live { base, result } => self.on_live(base, result),
             Event::Thumb { id, outcome, generated } => {
                 if generated {

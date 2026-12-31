@@ -7,10 +7,12 @@ use ptg_core::{
     naming::{self, Parsed},
     object::{FileSource, ReadAt},
 };
-use ptg_telegram::{RemoteFile, ScanProgress, TelegramClient};
+use ptg_telegram::{RemoteFile, SavedFile, ScanProgress, TelegramClient};
+use serde::{Deserialize, Serialize};
 use std::{
+    io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::UNIX_EPOCH,
 };
 use tokio::runtime::Handle;
@@ -27,6 +29,27 @@ pub struct FileEntry {
     /// Upload or modification time, seconds since the epoch.
     pub date: i64,
     origin: Origin,
+    /// Bytes from the start of the file that were already read (a whole catalog, or the header of an
+    /// upload newer than it). Shared between clones, so whoever reads them keeps them for all.
+    kept: Arc<OnceLock<Vec<u8>>>,
+}
+
+/// A [`FileEntry`] as it can be written to disk (see `saved`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SavedEntry {
+    /// A file in a folder.
+    Path {
+        /// File name.
+        name: String,
+        /// Size in bytes.
+        size: u64,
+        /// Modification time, seconds since the epoch.
+        date: i64,
+        /// Where it is.
+        path: PathBuf,
+    },
+    /// A file in Telegram.
+    Telegram(SavedFile),
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +74,87 @@ impl FileEntry {
             size: file.size,
             date: file.date,
             origin: Origin::Remote(Box::new(file)),
+            kept: Arc::default(),
         }
+    }
+
+    /// The bytes kept from the start of the file, if any were.
+    pub fn kept(&self) -> Option<&[u8]> {
+        self.kept.get().map(Vec::as_slice)
+    }
+
+    /// Keeps `bytes`, read from the start of this file, so they need not be read again. The first
+    /// call wins: files in a backup never change once written.
+    pub fn keep(&self, bytes: Vec<u8>) {
+        let _ = self.kept.set(bytes);
+    }
+
+    /// Lets go of the kept bytes (of this entry only, not of clones made earlier).
+    pub fn drop_kept(&mut self) {
+        self.kept = Arc::default();
+    }
+
+    /// This entry as a record that can be stored (without the kept bytes).
+    pub fn to_saved(&self) -> SavedEntry {
+        match &self.origin {
+            Origin::Path(path) => SavedEntry::Path { name: self.name.clone(), size: self.size, date: self.date, path: path.clone() },
+            Origin::Remote(file) => SavedEntry::Telegram(file.to_saved()),
+        }
+    }
+
+    /// The entry a record describes; `None` if the record is damaged.
+    pub fn from_saved(saved: SavedEntry) -> Option<Self> {
+        match saved {
+            SavedEntry::Path { name, size, date, path } => {
+                let parsed = naming::parse(&name)?;
+                Some(Self { name, parsed, size, date, origin: Origin::Path(path), kept: Arc::default() })
+            }
+            SavedEntry::Telegram(file) => RemoteFile::from_saved(&file).map(Self::from_remote),
+        }
+    }
+}
+
+/// A file whose first bytes are already in memory: only reads beyond them go to the file.
+struct Kept {
+    head: Arc<OnceLock<Vec<u8>>>,
+    rest: Arc<dyn ReadAt>,
+}
+
+impl ReadAt for Kept {
+    fn len(&self) -> u64 {
+        self.rest.len()
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let head = self.head.get().map(Vec::as_slice).unwrap_or_default();
+        let wanted = usize::try_from(offset).ok().and_then(|start| head.get(start..start.checked_add(buf.len())?));
+        match wanted {
+            Some(bytes) => {
+                buf.copy_from_slice(bytes);
+                Ok(())
+            }
+            None => self.rest.read_exact_at(offset, buf),
+        }
+    }
+}
+
+/// A catalog or header that is wholly in memory, for when the file itself is not there to open.
+struct Memory {
+    head: Arc<OnceLock<Vec<u8>>>,
+    size: u64,
+}
+
+impl ReadAt for Memory {
+    fn len(&self) -> u64 {
+        self.size
+    }
+
+    fn read_exact_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
+        let head = self.head.get().map(Vec::as_slice).unwrap_or_default();
+        let wanted = usize::try_from(offset).ok().and_then(|start| head.get(start..start.checked_add(buf.len())?));
+        let bytes = wanted.ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "beyond the kept bytes"))?;
+        buf.copy_from_slice(bytes);
+        Ok(())
     }
 }
 
@@ -102,7 +205,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<FileEntry>) {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs() as i64);
-        out.push(FileEntry { name, parsed, size: meta.len(), date, origin: Origin::Path(entry.path()) });
+        out.push(FileEntry { name, parsed, size: meta.len(), date, origin: Origin::Path(entry.path()), kept: Arc::default() });
     }
 }
 
@@ -178,6 +281,16 @@ impl Source {
     /// The returned reader may block the calling thread (Telegram); call it from a blocking task,
     /// never from the UI thread or an async worker.
     pub fn open(&self, entry: &FileEntry, purpose: Purpose, handle: &Handle) -> Res<Arc<dyn ReadAt>> {
+        let Some(head) = entry.kept() else { return self.open_file(entry, purpose, handle) };
+        // A folder file that has gone can still be served from what was kept of it.
+        if matches!(&entry.origin, Origin::Path(path) if !path.is_file()) || head.len() as u64 >= entry.size {
+            return Ok(Arc::new(Memory { head: Arc::clone(&entry.kept), size: entry.size }));
+        }
+        let rest = self.open_file(entry, purpose, handle)?;
+        Ok(Arc::new(Kept { head: Arc::clone(&entry.kept), rest }))
+    }
+
+    fn open_file(&self, entry: &FileEntry, purpose: Purpose, handle: &Handle) -> Res<Arc<dyn ReadAt>> {
         match (&entry.origin, self) {
             (Origin::Path(path), _) => Ok(Arc::new(FileSource::open(path)?)),
             (Origin::Remote(file), Self::Telegram { client, .. }) => {

@@ -20,13 +20,17 @@ use grammers_client::{
     Client, SenderPool, SignInError,
     client::{LoginToken, PasswordToken},
     media::{Document, Media},
-    tl,
+    tl::{self, Deserializable, Serializable},
 };
 use grammers_session::{
     Session,
     types::{PeerId, PeerRef},
 };
-use ptg_core::naming::{self, Parsed};
+use ptg_core::{
+    hex::{from_hex, to_hex},
+    naming::{self, Parsed},
+};
+use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     path::Path,
@@ -139,6 +143,52 @@ pub struct RemoteFile {
     pub date: i64,
     peer: PeerRef,
     document: Document,
+}
+
+/// A [`RemoteFile`] as it can be written to disk, so a later start needs no lookups in Telegram.
+///
+/// The file reference inside goes stale after a while; reading such a file then asks Telegram for
+/// a fresh one by itself (one small request).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedFile {
+    name: String,
+    size: u64,
+    message_id: i32,
+    date: i64,
+    peer: PeerRef,
+    /// The message's media as Telegram encodes it, in hex.
+    media: String,
+}
+
+impl RemoteFile {
+    /// This file as a record that can be stored.
+    pub fn to_saved(&self) -> SavedFile {
+        SavedFile {
+            name: self.name.clone(),
+            size: self.size,
+            message_id: self.message_id,
+            date: self.date,
+            peer: self.peer,
+            media: to_hex(&tl::enums::MessageMedia::Document(self.document.raw.clone()).to_bytes()),
+        }
+    }
+
+    /// The file a record describes; `None` if the record is damaged.
+    pub fn from_saved(saved: &SavedFile) -> Option<Self> {
+        let bytes = from_hex(&saved.media)?;
+        let tl::enums::MessageMedia::Document(raw) = tl::enums::MessageMedia::from_bytes(&bytes).ok()? else {
+            return None;
+        };
+        Some(Self {
+            name: saved.name.clone(),
+            parsed: naming::parse(&saved.name)?,
+            size: saved.size,
+            message_id: saved.message_id,
+            date: saved.date,
+            peer: saved.peer,
+            document: Document::from_raw_media(raw),
+        })
+    }
 }
 
 /// Progress of a scan.
@@ -526,5 +576,56 @@ impl BlockFetcher for TelegramFetcher {
                 other => Ok(other?),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_file_comes_back_as_it_was_and_damage_is_refused() {
+        let name = naming::media_file_name(&"ab".repeat(16), 0, &"0".repeat(16));
+        let raw = tl::types::MessageMediaDocument {
+            nopremium: false,
+            spoiler: false,
+            video: false,
+            round: false,
+            voice: false,
+            document: Some(tl::enums::Document::Document(tl::types::Document {
+                id: 7,
+                access_hash: -9,
+                file_reference: vec![1, 2, 3, 250],
+                date: 1_700_000_000,
+                mime_type: "application/octet-stream".into(),
+                size: 1234,
+                thumbs: None,
+                video_thumbs: None,
+                dc_id: 5,
+                attributes: vec![],
+            })),
+            alt_documents: None,
+            video_cover: None,
+            video_timestamp: None,
+            ttl_seconds: None,
+        };
+        let file = RemoteFile {
+            name: name.clone(),
+            parsed: naming::parse(&name).unwrap(),
+            size: 1234,
+            message_id: 42,
+            date: 1_700_000_000,
+            peer: PeerRef { id: PeerId::from_bot_api_dialog_id(-1_001_234_567_890).unwrap(), auth: Default::default() },
+            document: Document::from_raw_media(raw),
+        };
+        let text = serde_json::to_string(&file.to_saved()).unwrap();
+        let mut saved: SavedFile = serde_json::from_str(&text).unwrap();
+        let back = RemoteFile::from_saved(&saved).unwrap();
+        assert_eq!((back.name, back.parsed, back.size), (file.name, file.parsed, file.size));
+        assert_eq!((back.message_id, back.date, back.peer), (file.message_id, file.date, file.peer));
+        assert_eq!(back.document, file.document);
+
+        saved.media.truncate(12);
+        assert!(RemoteFile::from_saved(&saved).is_none());
     }
 }

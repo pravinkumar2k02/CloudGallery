@@ -6,7 +6,9 @@
 
 use super::{gallery::Action, style};
 use crate::{app::App, upload::Progress};
-use eframe::egui::{self, Color32, CursorIcon, FontId, Key, Modifiers, Response, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{
+    self, Color32, CursorIcon, FontId, Key, Modifiers, Response, RichText, Sense, Stroke, StrokeKind, Ui, style::HandleShape, vec2,
+};
 use std::time::{Duration, Instant};
 
 /// Smallest and largest thumbnail edge, in points.
@@ -215,8 +217,15 @@ fn thumbnail_size(app: &mut App, ui: &mut Ui) {
         changed = Some(bigger(size));
     }
     let mut value = size;
-    ui.spacing_mut().slider_width = 70.0;
-    let slider = ui.add(egui::Slider::new(&mut value, MIN_THUMB..=MAX_THUMB).show_value(false));
+    // A small round handle on a thin rail: the handle's size follows the height the slider is given.
+    let spacing = ui.spacing_mut();
+    let usual_height = std::mem::replace(&mut spacing.interact_size.y, 16.0);
+    spacing.slider_width = 70.0;
+    spacing.slider_rail_height = 4.0;
+    let slider = ui.add(
+        egui::Slider::new(&mut value, MIN_THUMB..=MAX_THUMB).show_value(false).handle_shape(HandleShape::Circle).trailing_fill(true),
+    );
+    ui.spacing_mut().interact_size.y = usual_height;
     let slider = slider.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip);
     if slider.double_clicked() {
         changed = Some(DEFAULT_THUMB);

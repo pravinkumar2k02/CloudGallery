@@ -95,7 +95,9 @@ Delete the exe and that folder to remove it completely.
 1. Choose where your backup is: your Telegram account (Saved Messages or your private
    channel; needs your own api_id / api_hash from https://my.telegram.org/apps), or a folder
    of .ptg files.
-2. Enter the same passphrase or recovery key you set up in the Android app.
+2. Enter the same passphrase or recovery key you set up in the Android app. The first time
+   takes a while with a big backup; later starts open straight away. Tick "Keep this PC
+   unlocked" to be asked for the passphrase only once.
 3. Browse. Click a picture or video to open it. Esc goes back. "Save copy..." writes the
    decrypted original; the Select button picks many pictures to save together. Thumbnail
    size: the - / + buttons, the slider, or Ctrl and the mouse wheel over the pictures.

@@ -49,8 +49,17 @@ pub enum Event {
     Unlocked(Res<VaultKey>),
     /// Loading progress.
     LibraryStage(Stage),
-    /// The library is ready.
-    Library(Res<Library>),
+    /// The library is ready, with the files it was built from.
+    Library(Res<(Library, Vec<FileEntry>)>),
+    /// Whether the saved sign-in still works, asked quietly after showing the saved list.
+    SignInChecked(Res<bool>),
+    /// The gallery was built again, quietly, from a catalog the phone wrote since.
+    Reloaded {
+        /// The library it replaces (as a pointer value); stale answers are dropped.
+        base: usize,
+        /// The new library, its files, and the new catalog's header.
+        result: Res<Box<(Library, Vec<FileEntry>, ptg_core::container::SealedHeader)>>,
+    },
     /// A thumbnail has been looked up.
     Thumb {
         /// Item id.

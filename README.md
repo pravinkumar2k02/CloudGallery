@@ -417,6 +417,13 @@ launcher mask leaves visible, and the gaps of the themed version; previews (roun
 themed) are written to `app/build/launcher-preview/`. How the icon looks on a real launcher was not
 seen; the previews come from Android's own graphics code under Robolectric.
 
+**After 1.10.2, the Windows program only (the v1.10.2 zip was rebuilt):** the loading screens are
+for the first start only. The program keeps the list of the backup's files (`data\file-list.bin`,
+protected by Windows) and later opens the gallery from it, then fetches new uploads and applies a
+newer index from the phone behind the open window. The thumbnail size slider has a small round
+handle. A test opens the same gallery from a saved list with every backup file deleted, and the
+steps were run in the real window on the demo backup; **not tried on a real Telegram account**.
+
 **1.10.1 (the phone changed; the Windows program only got the new version number, with the same code as the rebuilt 1.10.0 zip):** the phone looks for files added from
 the PC every 15 seconds while the app is open (it was every 4 minutes with a 3 minute minimum), so
 they show within about half a minute, and the times for the open and the closed app are settings
@@ -435,8 +442,8 @@ app gained *Find files added from the PC*. After that release the Windows viewer
 (a finished upload shows a short popup instead of a window in the middle of the screen, unless
 something failed; thumbnails load up to 16 at a time from Telegram, with the next two screens
 fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt).
-The Rust workspace's 110 tests pass (`ptg-core` 33,
-`ptg-telegram` 15, viewer 62; one more `ptg-core` test is `#[ignore]`d because it regenerates
+The Rust workspace's 113 tests pass (`ptg-core` 33,
+`ptg-telegram` 16, viewer 64; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 257 JVM tests
 (388 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 new
 in 1.10.0's `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
