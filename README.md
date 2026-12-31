@@ -408,6 +408,15 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
+**1.10.2 (the new logo):** the phone's launcher icon is now the Cloud Gallery logo (a cloud holding a
+picture, with the padlock of the encrypted backup; `branding/` has the SVG and PNG masters), as an
+adaptive icon with a one-colour version for Android 13 themed icons; the Windows program has the same
+logo on `cloudgallery.exe`, in its title bar and in the taskbar. 6 new tests (`LauncherIconTest`) draw
+the real icon resources and check the colours, that everything stays inside the 72dp circle every
+launcher mask leaves visible, and the gaps of the themed version; previews (round, rounded square,
+themed) are written to `app/build/launcher-preview/`. How the icon looks on a real launcher was not
+seen; the previews come from Android's own graphics code under Robolectric.
+
 **1.10.1 (the phone changed; the Windows program only got the new version number, with the same code as the rebuilt 1.10.0 zip):** the phone looks for files added from
 the PC every 15 seconds while the app is open (it was every 4 minutes with a 3 minute minimum), so
 they show within about half a minute, and the times for the open and the closed app are settings
@@ -428,15 +437,15 @@ something failed; thumbnails load up to 16 at a time from Telegram, with the nex
 fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt).
 The Rust workspace's 110 tests pass (`ptg-core` 33,
 `ptg-telegram` 15, viewer 62; one more `ptg-core` test is `#[ignore]`d because it regenerates
-fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 251 JVM tests
-(382 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 new
+fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 257 JVM tests
+(388 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 new
 in 1.10.0's `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
 the Windows program's own writer produced (the checked-in fixtures) are listed and match their
 recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
 for a flood wait or a lost connection and carries on, another backup's files are left alone, and a file sent from the PC is listed by the time the open app looks again);
 `assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
 `apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
-`6672edf4`; versionCode 14, versionName 1.10.1), and release lint has no errors (the same two old
+`6672edf4`; versionCode 15, versionName 1.10.2), and release lint has no errors (the same two old
 warnings). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
 decrypt the `.ptg` parts the Rust writer produced, including multi-part and empty files.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
