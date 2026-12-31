@@ -414,7 +414,8 @@ gone, and a token saved by 1.9.0 to 1.10.2 is erased when the app starts. New te
 account, key or cookie is sent on any request, that the old token is erased and other secrets are
 kept, and that the screen asks for no text. The updater's own code was also run once on the PC
 against the real GitHub: it found v1.10.2 and downloaded its APK with the right checksum. **Not
-done:** installing an update through Android's installer on a physical phone.
+done:** installing an update through Android's installer on a physical phone. The Windows program
+only got the new version number, so that the APK and the Windows zip carry the same one.
 
 **1.10.2 (the new logo):** the phone's launcher icon is now the Cloud Gallery logo (a cloud holding a
 picture, with the padlock of the encrypted backup; `branding/` has the SVG and PNG masters), as an
