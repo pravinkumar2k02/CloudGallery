@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window_background">#FAFBFF</color>
-    <color name="ic_launcher_background">#14497B</color>
 
     <!-- Compose draws the real theme; this only styles the window before the first frame. -->
     <style name="Theme.CloudGallery" parent="android:Theme.Material.Light.NoActionBar">

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The logo as one colour, for themed icons: the launcher tints the opaque parts and shows the gaps. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateX="12.15" android:translateY="9.36" android:scaleX="0.31" android:scaleY="0.31">
+        <group>
+            <clip-path android:pathData="M0,0H256V256H0ZM180,162a16,16 0 0,0 -16,16V204a16,16 0 0,0 16,16H210a16,16 0 0,0 16,-16V178a16,16 0 0,0 -16,-16Z" />
+            <group>
+                <clip-path android:pathData="M0,0H256V256H0ZM220,172V160a23,23 0 0,0 -46,0V172Z" />
+                <group>
+                    <clip-path android:pathData="M0,0H256V256H0ZM51,148a35,35 0 1,0 70,0a35,35 0 1,0 -70,0Z" />
+                    <group>
+                        <clip-path android:pathData="M0,0H256V256H0ZM83,120a45,45 0 1,0 90,0a45,45 0 1,0 -90,0Z" />
+                        <group>
+                            <clip-path android:pathData="M0,0H256V256H0ZM143,144a33,33 0 1,0 66,0a33,33 0 1,0 -66,0Z" />
+                            <group>
+                                <clip-path android:pathData="M0,0H256V256H0ZM67,151a16,16 0 0,0 -16,16V167a16,16 0 0,0 16,16H193a16,16 0 0,0 16,-16V167a16,16 0 0,0 -16,-16Z" />
+                                <path android:fillColor="#000000" android:pathData="M44,148a42,42 0 1,1 84,0a42,42 0 1,1 -84,0ZM76,120a52,52 0 1,1 104,0a52,52 0 1,1 -104,0ZM136,144a40,40 0 1,1 80,0a40,40 0 1,1 -80,0ZM67,144H193a23,23 0 0,1 23,23V167a23,23 0 0,1 -23,23H67a23,23 0 0,1 -23,-23V167a23,23 0 0,1 23,-23Z" />
+                            </group>
+                        </group>
+                    </group>
+                </group>
+            </group>
+        </group>
+        <group>
+            <clip-path android:pathData="M51,148a35,35 0 1,1 70,0a35,35 0 1,1 -70,0ZM83,120a45,45 0 1,1 90,0a45,45 0 1,1 -90,0ZM143,144a33,33 0 1,1 66,0a33,33 0 1,1 -66,0ZM67,151H193a16,16 0 0,1 16,16V167a16,16 0 0,1 -16,16H67a16,16 0 0,1 -16,-16V167a16,16 0 0,1 16,-16Z" />
+            <group>
+                <clip-path android:pathData="M0,0H256V256H0ZM180,162a16,16 0 0,0 -16,16V204a16,16 0 0,0 16,16H210a16,16 0 0,0 16,-16V178a16,16 0 0,0 -16,-16Z" />
+                <group>
+                    <clip-path android:pathData="M0,0H256V256H0ZM220,172V160a23,23 0 0,0 -46,0V172Z" />
+                    <path android:fillColor="#000000" android:pathData="M146,102a12,12 0 1,1 24,0a12,12 0 1,1 -24,0Z" />
+                    <path android:fillColor="#000000" android:pathData="M100,200L144,138L214,200Z" />
+                    <path android:fillColor="#000000" android:pathData="M20,200L92,112L164,200Z" />
+                </group>
+            </group>
+        </group>
+        <path android:fillColor="#00000000" android:strokeColor="#000000" android:strokeWidth="8" android:strokeLineCap="round"
+            android:pathData="M184,172V160a13,13 0 0,1 26,0V172" />
+        <path android:fillColor="#000000" android:fillType="evenOdd"
+            android:pathData="M180,168H210a10,10 0 0,1 10,10V204a10,10 0 0,1 -10,10H180a10,10 0 0,1 -10,-10V178a10,10 0 0,1 10,-10ZM192,193.2A6,6 0 1,1 198,193.2V203H192Z" />
+    </group>
+</vector>
