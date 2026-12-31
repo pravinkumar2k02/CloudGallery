@@ -99,16 +99,6 @@ class UpdateRulesTest {
     }
 
     @Test
-    fun `access tokens are accepted only in GitHub's character set`() {
-        assertTrue(UpdateRules.isPlausibleToken("github_pat_" + "A1b2C3d4E5".repeat(6)))
-        assertTrue(UpdateRules.isPlausibleToken("ghp_" + "x".repeat(36)))
-        listOf(
-            "", "short", "ghp_" + "x".repeat(300), "ghp_" + "x".repeat(30) + "\r\nX-Evil: 1",
-            "ghp_ " + "x".repeat(30), "ghp_" + "x".repeat(30) + "é", "ghp_" + "x".repeat(30) + "\n",
-        ).forEach { assertFalse(it, UpdateRules.isPlausibleToken(it)) }
-    }
-
-    @Test
     fun `long release notes are cut at a line end`() {
         assertEquals("short", UpdateRules.shortNotes("  short \r\n"))
         val long = (1..400).joinToString("\n") { "line number $it" }

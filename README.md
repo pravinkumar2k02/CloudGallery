@@ -115,9 +115,9 @@ Documentation: [SECURITY](SECURITY.md) · [THREAT_MODEL](THREAT_MODEL.md) ·
   SHA-256 against the release, checks that it is this app, newer, and signed with the same key
   as the installed one, and only then hands it to Android's installer, which asks you to
   confirm. An optional daily check only shows a notification; nothing downloads without your
-  tap. While the GitHub repository is private, the screen takes a read-only access token
-  (stored encrypted, sent only to `api.github.com`). The first time, Android asks you to allow
-  this app to install updates. Debug builds can check but not install.
+  tap. No GitHub account or key is needed: releases are public, and since 1.10.3 the app has no
+  place to enter one. The first time, Android asks you to allow this app to install updates.
+  Debug builds can check but not install.
 * **Windows viewer** ([windows/](windows/README.md)): a portable Rust program that opens the same
   backup on a PC with the same passphrase or recovery key, straight from Telegram or from a
   folder of `.ptg` files. You can select many pictures and save verified copies at once, and add
@@ -408,6 +408,14 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
+**1.10.3 (updates without a GitHub key):** the repository is public, so *App updates* reads the
+newest release directly and downloads the APK from its public address. The access token field is
+gone, and a token saved by 1.9.0 to 1.10.2 is erased when the app starts. New tests check that no
+account, key or cookie is sent on any request, that the old token is erased and other secrets are
+kept, and that the screen asks for no text. The updater's own code was also run once on the PC
+against the real GitHub: it found v1.10.2 and downloaded its APK with the right checksum. **Not
+done:** installing an update through Android's installer on a physical phone.
+
 **1.10.2 (the new logo):** the phone's launcher icon is now the Cloud Gallery logo (a cloud holding a
 picture, with the padlock of the encrypted backup; `branding/` has the SVG and PNG masters), as an
 adaptive icon with a one-colour version for Android 13 themed icons; the Windows program has the same
@@ -445,14 +453,14 @@ fetched ahead and a pause while Telegram asks for patience; the zip in the relea
 The Rust workspace's 113 tests pass (`ptg-core` 33,
 `ptg-telegram` 16, viewer 64; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 257 JVM tests
-(388 Kotlin tests in all: `core-common` 82, `core-crypto` 49 with 2 skipped as before) pass (12 new
+(387 Kotlin tests in all: `core-common` 81, `core-crypto` 49 with 2 skipped as before) pass (12 new
 in 1.10.0's `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
 the Windows program's own writer produced (the checked-in fixtures) are listed and match their
 recorded size and SHA-256, a multi-part one only once its last part arrives, a second look reads nothing again, a look pauses
 for a flood wait or a lost connection and carries on, another backup's files are left alone, and a file sent from the PC is listed by the time the open app looks again);
 `assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
 `apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
-`6672edf4`; versionCode 15, versionName 1.10.2), and release lint has no errors (the same two old
+`6672edf4`; versionCode 16, versionName 1.10.3), and release lint has no errors (the same two old
 warnings). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
 decrypt the `.ptg` parts the Rust writer produced, including multi-part and empty files.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests

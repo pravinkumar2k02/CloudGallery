@@ -16,7 +16,6 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -79,7 +78,7 @@ class UpdateClientTest {
 
     private lateinit var server: TinyServer
     private val port get() = server.port
-    private val seenAuth: MutableMap<String, String?> = Collections.synchronizedMap(HashMap())
+    private val sentHeaders: MutableMap<String, Set<String>> = Collections.synchronizedMap(HashMap())
     private val requested: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val apk = ByteArray(2_000_000) { (it * 31).toByte() }
     private val apkHash = MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }
@@ -93,7 +92,7 @@ class UpdateClientTest {
     private fun route(path: String, handler: () -> Reply) {
         server.routes[path] = { asked ->
             requested += path
-            seenAuth[path] = asked.headers["authorization"]
+            sentHeaders[path] = asked.headers.keys
             handler()
         }
     }
@@ -114,8 +113,8 @@ class UpdateClientTest {
         {"tag_name":"$tag","name":"Cloud Gallery 1.8.0","body":"Notes\r\nmore","draft":false,"prerelease":false,
          "published_at":"2026-12-30T10:00:00Z", $extra
          "assets":[
-           {"name":"CloudGallery-1.8.0.apk","size":$size,"url":"$assetUrl","state":"uploaded"${digest?.let { ",\"digest\":\"$it\"" }.orEmpty()}},
-           {"name":"CloudGallery-Windows-1.8.0-portable.zip","size":9000000,"url":"http://127.0.0.1:$port/asset/2","state":"uploaded"}
+           {"name":"CloudGallery-1.8.0.apk","size":$size,"url":"http://127.0.0.1:$port/api-only/1","browser_download_url":"$assetUrl","state":"uploaded"${digest?.let { ",\"digest\":\"$it\"" }.orEmpty()}},
+           {"name":"CloudGallery-Windows-1.8.0-portable.zip","size":9000000,"url":"http://127.0.0.1:$port/api-only/2","browser_download_url":"http://127.0.0.1:$port/asset/2","state":"uploaded"}
          ]}
     """.trimIndent()
 
@@ -123,18 +122,12 @@ class UpdateClientTest {
 
     @Test fun `a release is read with its apk, checksum and notes`() = runBlocking {
         serveRelease(releaseJson())
-        val found = client().latest(null) as FetchResult.Found
+        val found = client().latest() as FetchResult.Found
         assertEquals("1.8.0", found.release.version.toString())
         assertEquals("CloudGallery-1.8.0.apk", found.release.apk.name)
         assertEquals(apkHash, found.release.apk.sha256)
         assertEquals("2026-12-30", found.release.publishedAt)
         assertEquals("Notes\nmore", found.release.notes)
-    }
-
-    @Test fun `the token is sent to the API`() = runBlocking {
-        serveRelease(releaseJson())
-        client().latest("ghp_" + "x".repeat(36))
-        assertEquals("Bearer ghp_" + "x".repeat(36), seenAuth["/repos/owner/repo/releases/latest"])
     }
 
     @Test fun `drafts, prereleases and odd tags are not offered`() = runBlocking {
@@ -154,16 +147,16 @@ class UpdateClientTest {
 
     @Test fun `error answers are told apart`() = runBlocking {
         route("/repos/owner/repo/releases/latest") { send(404) }
-        assertEquals(FetchResult.NoRelease, client().latest(null))
-        route("/repos/owner/repo/releases/latest") { send(401) }
-        assertEquals(FetchResult.BadToken, client().latest("t"))
+        assertEquals(FetchResult.NoRelease, client().latest())
+        route("/repos/owner/repo/releases/latest") { send(403) }
+        assertTrue(client().latest() is FetchResult.Failed)
         route("/repos/owner/repo/releases/latest") { send(403, ByteArray(0), "X-RateLimit-Remaining" to "0") }
-        assertEquals(FetchResult.RateLimited, client().latest(null))
+        assertEquals(FetchResult.RateLimited, client().latest())
     }
 
     @Test fun `an unreachable server is reported, not thrown`() = runBlocking {
         server.stop()
-        assertTrue(client().latest(null) is FetchResult.Failed)
+        assertTrue(client().latest() is FetchResult.Failed)
     }
 
     private fun serveAsset(body: ByteArray = apk) {
@@ -173,18 +166,28 @@ class UpdateClientTest {
 
     private fun asset(client: ReleaseClient) = (client.parse(releaseJson()) as FetchResult.Found).release.apk
 
-    @Test fun `a download follows the redirect, verifies it and keeps the token from the other host`() = runBlocking {
+    @Test fun `a download follows the redirect and verifies the file`() = runBlocking {
         serveAsset()
         val c = client()
         val target = File(folder.root, "out/update.apk")
         var last = 0L
-        val result = c.download(asset(c), "ghp_" + "x".repeat(36), target) { received, _ -> last = received }
+        val result = c.download(asset(c), target) { received, _ -> last = received }
         assertEquals(DownloadResult.Done(apkHash), result)
         assertTrue(apk.contentEquals(target.readBytes()))
         assertEquals(apk.size.toLong(), last)
-        assertEquals("Bearer ghp_" + "x".repeat(36), seenAuth["/asset/1"])
-        assertNull("the file host must never see the token", seenAuth["/cdn/file.apk"])
         assertFalse(File(target.path + ".part").exists())
+    }
+
+    @Test fun `checking and downloading send no account, key or cookie to anyone`() = runBlocking {
+        serveRelease(releaseJson())
+        serveAsset()
+        val c = client()
+        val found = c.latest() as FetchResult.Found
+        assertEquals(DownloadResult.Done(apkHash), c.download(found.release.apk, File(folder.root, "update.apk")) { _, _ -> })
+        assertEquals(setOf("/repos/owner/repo/releases/latest", "/asset/1", "/cdn/file.apk"), sentHeaders.keys.toSet())
+        sentHeaders.forEach { (path, names) ->
+            assertEquals(path, emptySet<String>(), names intersect setOf("authorization", "cookie", "proxy-authorization"))
+        }
     }
 
     @Test fun `a wrong checksum discards the file`() = runBlocking {
@@ -192,7 +195,7 @@ class UpdateClientTest {
         val c = client()
         val wrong = asset(c).copy(sha256 = "0".repeat(64))
         val target = File(folder.root, "update.apk")
-        assertTrue(c.download(wrong, null, target) { _, _ -> } is DownloadResult.Failed)
+        assertTrue(c.download(wrong, target) { _, _ -> } is DownloadResult.Failed)
         assertFalse(target.exists())
         assertFalse(File(target.path + ".part").exists())
     }
@@ -201,11 +204,11 @@ class UpdateClientTest {
         serveAsset(apk.copyOf(apk.size - 1000))
         val c = client()
         val target = File(folder.root, "update.apk")
-        assertTrue(c.download(asset(c), null, target) { _, _ -> } is DownloadResult.Failed)
+        assertTrue(c.download(asset(c), target) { _, _ -> } is DownloadResult.Failed)
         assertFalse(target.exists())
 
         route("/cdn/file.apk") { send(200, apk + ByteArray(5000)) }
-        assertTrue(c.download(asset(c), null, target) { _, _ -> } is DownloadResult.Failed)
+        assertTrue(c.download(asset(c), target) { _, _ -> } is DownloadResult.Failed)
         assertFalse(target.exists())
     }
 
@@ -215,7 +218,7 @@ class UpdateClientTest {
         val onlyApi = UrlPolicy { it.startsWith("http://127.0.0.1:$port") }
         val c = client(onlyApi)
         val target = File(folder.root, "update.apk")
-        val result = c.download(asset(c), null, target) { _, _ -> }
+        val result = c.download(asset(c), target) { _, _ -> }
         assertTrue(result is DownloadResult.Failed)
         assertFalse("the refused address must not even be contacted", "/cdn/file.apk" in requested)
         assertFalse(target.exists())
@@ -225,6 +228,6 @@ class UpdateClientTest {
         route("/asset/1") { send(302, ByteArray(0), "Location" to "http://127.0.0.1:$port/asset/1") }
         val c = client()
         val target = File(folder.root, "update.apk")
-        assertTrue(c.download(asset(c), null, target) { _, _ -> } is DownloadResult.Failed)
+        assertTrue(c.download(asset(c), target) { _, _ -> } is DownloadResult.Failed)
     }
 }

@@ -5,12 +5,13 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import app.ptgallery.common.update.AppVersion
 import app.ptgallery.common.update.ReleaseAsset
 import app.ptgallery.common.update.ReleaseInfo
@@ -43,7 +44,6 @@ class UpdatesScreenTest {
     private class Calls {
         val log = mutableListOf<String>()
         var metered = false
-        var token = ""
 
         fun actions() = UpdatesActions(
             check = { log += "check" },
@@ -52,12 +52,6 @@ class UpdatesScreenTest {
             cancel = { log += "cancel" },
             allowInstalls = { log += "allowInstalls" },
             setAutoCheck = { log += "auto=$it" },
-            saveToken = {
-                token = it
-                log += "saveToken"
-            },
-            clearToken = { log += "clearToken" },
-            messageShown = {},
             onMeteredNetwork = { metered },
         )
     }
@@ -145,21 +139,11 @@ class UpdatesScreenTest {
         assertEquals(listOf("auto=true"), calls.log)
     }
 
-    @Test fun `an access token is saved only once something is typed and is then replaced by a remove button`() {
-        val calls = show(UpdateState.Idle)
-        compose.onNodeWithText("Save access token").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithTag("token-field").performScrollTo().performTextInput("ghp_" + "a".repeat(36))
-        compose.onNodeWithText("Save access token").assertIsEnabled().performClick()
-        assertEquals(listOf("saveToken"), calls.log)
-        assertEquals("ghp_" + "a".repeat(36), calls.token)
-    }
-
-    @Test fun `with a saved token the field is replaced by a remove button`() {
-        val calls = show(UpdateState.Idle) { it.copy(hasToken = true) }
-        compose.onNodeWithText("An access token is saved.").performScrollTo().assertIsDisplayed()
-        assertEquals(0, compose.onAllNodesWithTagCount("token-field"))
-        compose.onNodeWithText("Remove access token").performClick()
-        assertEquals(listOf("clearToken"), calls.log)
+    @Test fun `the screen never asks for a key or any other text`() {
+        show(UpdateState.Idle)
+        assertEquals(0, compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("token", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("private repository", substring = true, ignoreCase = true).fetchSemanticsNodes().size)
     }
 
     private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTagCount(tag: String): Int =

@@ -53,7 +53,7 @@ sealed interface UpdateState {
 class UpdateRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val settings: SettingsStore,
-    private val secrets: SecretStore,
+    secrets: SecretStore,
     private val directories: AppDirectories,
     private val clock: Clock,
     @ApplicationScope private val scope: CoroutineScope,
@@ -70,27 +70,12 @@ class UpdateRepository @Inject constructor(
     val installsSupported: Boolean get() = !BuildConfig.DEBUG
 
     init {
+        // Up to 1.10.2 a GitHub access token could be saved here, for the time the repository was
+        // private. Nothing reads it any more, so it must not stay on the phone.
+        scope.launch(Dispatchers.IO) { secrets.delete(OLD_TOKEN) }
         scope.launch {
             InstallResults.latest.filterNotNull().collect { outcome -> onInstallOutcome(outcome) }
         }
-    }
-
-    // --- access token for a private repository ---
-
-    suspend fun hasToken(): Boolean = withContext(Dispatchers.IO) { secrets.exists(TOKEN) }
-
-    /** Returns false, saving nothing, for text that can't be a GitHub token. */
-    suspend fun saveToken(text: String): Boolean {
-        val token = text.trim()
-        if (!UpdateRules.isPlausibleToken(token)) return false
-        withContext(Dispatchers.IO) { secrets.write(TOKEN, token.toByteArray(Charsets.UTF_8)) }
-        return true
-    }
-
-    suspend fun clearToken() = withContext(Dispatchers.IO) { secrets.delete(TOKEN) }
-
-    private suspend fun token(): String? = withContext(Dispatchers.IO) {
-        runCatching { secrets.read(TOKEN)?.toString(Charsets.UTF_8) }.getOrNull()?.takeIf { UpdateRules.isPlausibleToken(it) }
     }
 
     // --- looking ---
@@ -106,7 +91,7 @@ class UpdateRepository @Inject constructor(
     private suspend fun checkNow(): ReleaseInfo? {
         mutable.value = UpdateState.Checking
         try {
-            val result = client.latest(token())
+            val result = client.latest()
             val now = clock.now()
             settings.update { it.copy(lastUpdateCheckMs = now) }
             return when (result) {
@@ -119,16 +104,8 @@ class UpdateRepository @Inject constructor(
                         null
                     }
 
-                FetchResult.NoRelease -> fail(
-                    if (hasToken()) {
-                        "No published release was found in the repository."
-                    } else {
-                        "No release was found. If the repository is private, add a GitHub access token below."
-                    },
-                )
-
+                FetchResult.NoRelease -> fail("No published release was found on GitHub.")
                 is FetchResult.NoApk -> fail("The newest release (${result.tag}) has no app file to install.")
-                FetchResult.BadToken -> fail("GitHub didn't accept the access token. Check that it is correct and may read this repository.")
                 FetchResult.RateLimited -> fail("GitHub is limiting requests right now. Try again in a while.")
                 is FetchResult.Failed -> fail(result.message)
             }
@@ -200,7 +177,7 @@ class UpdateRepository @Inject constructor(
         mutable.value = UpdateState.Downloading(release, 0, release.apk.sizeBytes)
         var lastShown = 0L
         val result = try {
-            client.download(release.apk, token(), file) { received, total ->
+            client.download(release.apk, file) { received, total ->
                 val now = clock.elapsed()
                 if (now - lastShown >= PROGRESS_INTERVAL_MS || received == total) {
                     lastShown = now
@@ -270,7 +247,7 @@ class UpdateRepository @Inject constructor(
     }
 
     private companion object {
-        const val TOKEN = "github_token"
+        const val OLD_TOKEN = "github_token"
         const val PROGRESS_INTERVAL_MS = 250L
     }
 }

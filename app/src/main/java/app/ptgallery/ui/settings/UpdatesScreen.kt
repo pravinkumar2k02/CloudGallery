@@ -2,15 +2,11 @@ package app.ptgallery.ui.settings
 
 import android.content.Intent
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,8 +15,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -34,7 +28,6 @@ import app.ptgallery.ui.common.ConfirmDialog
 import app.ptgallery.ui.common.Formats
 import app.ptgallery.ui.common.FormColumn
 import app.ptgallery.ui.common.LabelValue
-import app.ptgallery.ui.common.MessageEffect
 import app.ptgallery.ui.common.ScreenScaffold
 import app.ptgallery.ui.common.SectionTitle
 import app.ptgallery.ui.common.SwitchRow
@@ -42,12 +35,10 @@ import app.ptgallery.update.UpdateRepository
 import app.ptgallery.update.UpdateState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class UpdatesUiState(
@@ -55,9 +46,7 @@ data class UpdatesUiState(
     val update: UpdateState = UpdateState.Idle,
     val autoCheck: Boolean = false,
     val lastCheckMs: Long = 0,
-    val hasToken: Boolean = false,
     val installsSupported: Boolean = true,
-    val message: String? = null,
 )
 
 @HiltViewModel
@@ -67,20 +56,12 @@ class UpdatesViewModel @Inject constructor(
     private val network: NetworkStatusProvider,
 ) : ViewModel() {
 
-    private data class Local(val hasToken: Boolean = false, val message: String? = null)
-
-    private val local = MutableStateFlow(Local())
-
-    val state: StateFlow<UpdatesUiState> = combine(updates.state, settings.settings, local) { update, current, ui ->
+    val state: StateFlow<UpdatesUiState> = combine(updates.state, settings.settings) { update, current ->
         UpdatesUiState(
             update = update, autoCheck = current.updateCheckEnabled, lastCheckMs = current.lastUpdateCheckMs,
-            hasToken = ui.hasToken, installsSupported = updates.installsSupported, message = ui.message,
+            installsSupported = updates.installsSupported,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), UpdatesUiState())
-
-    init {
-        viewModelScope.launch { local.update { it.copy(hasToken = updates.hasToken()) } }
-    }
 
     fun check() = updates.check()
 
@@ -106,26 +87,6 @@ class UpdatesViewModel @Inject constructor(
     fun setAutoCheck(on: Boolean) {
         viewModelScope.launch { settings.update { it.copy(updateCheckEnabled = on) } }
     }
-
-    fun saveToken(text: String) {
-        viewModelScope.launch {
-            val saved = updates.saveToken(text)
-            local.update {
-                if (saved) it.copy(hasToken = true, message = "Access token saved") else it.copy(
-                    message = "That doesn't look like a GitHub access token. Copy it again without spaces.",
-                )
-            }
-        }
-    }
-
-    fun clearToken() {
-        viewModelScope.launch {
-            updates.clearToken()
-            local.update { it.copy(hasToken = false, message = "Access token removed") }
-        }
-    }
-
-    fun messageShown() = local.update { it.copy(message = null) }
 }
 
 /** What the screen can ask for; the view model implements it, tests use stand-ins. */
@@ -136,9 +97,6 @@ class UpdatesActions(
     val cancel: () -> Unit,
     val allowInstalls: () -> Unit,
     val setAutoCheck: (Boolean) -> Unit,
-    val saveToken: (String) -> Unit,
-    val clearToken: () -> Unit,
-    val messageShown: () -> Unit,
     val onMeteredNetwork: () -> Boolean,
 )
 
@@ -162,9 +120,6 @@ fun UpdatesScreen(viewModel: UpdatesViewModel, onBack: () -> Unit) {
                 context.startActivity(viewModel.permissionScreen())
             },
             setAutoCheck = viewModel::setAutoCheck,
-            saveToken = viewModel::saveToken,
-            clearToken = viewModel::clearToken,
-            messageShown = viewModel::messageShown,
             onMeteredNetwork = viewModel::onMeteredNetwork,
         )
     }
@@ -173,8 +128,6 @@ fun UpdatesScreen(viewModel: UpdatesViewModel, onBack: () -> Unit) {
 
 @Composable
 fun UpdatesContent(state: UpdatesUiState, actions: UpdatesActions, onBack: () -> Unit) {
-    val snackbar = remember { SnackbarHostState() }
-    MessageEffect(state.message, snackbar, actions.messageShown)
     var confirmMetered by remember { mutableStateOf(false) }
 
     val update = state.update
@@ -197,7 +150,7 @@ fun UpdatesContent(state: UpdatesUiState, actions: UpdatesActions, onBack: () ->
         )
     }
 
-    ScreenScaffold("App updates", onBack, snackbar) { padding ->
+    ScreenScaffold("App updates", onBack) { padding ->
         FormColumn(padding) {
             LabelValue("Installed version", state.installedVersion)
             if (state.lastCheckMs > 0) LabelValue("Last checked", Formats.dateTime(state.lastCheckMs))
@@ -288,22 +241,12 @@ fun UpdatesContent(state: UpdatesUiState, actions: UpdatesActions, onBack: () ->
 
             SectionTitle("Privacy and safety")
             Text(
-                "Checking contacts github.com and sends nothing but a request for the newest release of this app. " +
+                "Checking asks github.com for the newest release of this app, without any account or key. " +
                     "Your photos, account and backups are not involved. An update is installed only if it comes from " +
                     "GitHub, matches the size and checksum in the release, and is signed with the same key as the app " +
                     "you have now. Android also asks you to confirm before it installs.",
                 style = MaterialTheme.typography.bodySmall,
             )
-
-            SectionTitle("Private repository")
-            Text(
-                "While the GitHub repository is private, GitHub only answers someone who proves access. Create a " +
-                    "fine-grained personal access token on GitHub with read-only access to this repository's contents " +
-                    "and paste it here. It is kept encrypted on this phone and sent only to api.github.com. " +
-                    "Not needed once the repository is public.",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            TokenField(state.hasToken, actions.saveToken, actions.clearToken)
         }
     }
 }
@@ -318,30 +261,4 @@ private fun ReleaseCard(update: UpdateState.Available, action: @Composable () ->
     )
     if (release.notes.isNotBlank()) Text(release.notes, style = MaterialTheme.typography.bodyMedium)
     action()
-}
-
-@Composable
-private fun TokenField(hasToken: Boolean, onSave: (String) -> Unit, onClear: () -> Unit) {
-    // Plain remember, not rememberSaveable: the token must not be written into saved state.
-    var text by remember { mutableStateOf("") }
-    if (hasToken) {
-        Text("An access token is saved.", style = MaterialTheme.typography.bodyMedium)
-        TextButton(onClick = onClear) { Text("Remove access token") }
-    } else {
-        OutlinedTextField(
-            value = text, onValueChange = { text = it.trim() },
-            label = { Text("GitHub access token") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
-            modifier = Modifier.fillMaxWidth().testTag("token-field"),
-        )
-        OutlinedButton(
-            onClick = {
-                onSave(text)
-                text = ""
-            },
-            enabled = text.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
-        ) { Text("Save access token") }
-    }
 }

@@ -277,8 +277,8 @@ is trusted.
 
 * Only `https` addresses on `github.com`, `api.github.com` and `*.githubusercontent.com`, on the
   default port, without embedded credentials, are contacted; every redirect hop is checked
-  against that list again, and at most five are followed. The optional access token is sent only
-  to the host the request started at and is dropped on any redirect to another host.
+  against that list again, and at most five are followed. Requests are anonymous: the app has no
+  GitHub account, key or cookie to send.
 * The release must be a final (not draft, not pre-release) release with a plain version tag; the
   APK is the only asset that is a non-debug `.apk` of plausible size, otherwise nothing is offered.
   Nothing downloads until you tap, and the file is saved under a temporary name.
@@ -291,9 +291,8 @@ is trusted.
   this way.
 * `REQUEST_INSTALL_PACKAGES` is the only added permission. It lets the app hand the verified file
   to the installer once you allow it in Android's *Install unknown apps* settings for this app.
-* The access token is encrypted with the same device key as the other small secrets, is accepted
-  only in GitHub's character set (it goes into an HTTP header), is never logged, and is not
-  kept in saved screen state.
+* Versions 1.9.0 to 1.10.2 could store a GitHub access token, for the time the repository was
+  private. Since 1.10.3 nothing reads one, and a stored one is erased when the app starts.
 * An attacker who controls the GitHub account and can sign with the app's key could publish a
   malicious update; protect the signing key and the account. An attacker who controls only the
   account or the network cannot get a file installed, because they lack the signing key.

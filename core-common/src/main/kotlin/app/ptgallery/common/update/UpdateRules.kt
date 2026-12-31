@@ -54,8 +54,8 @@ class AppVersion private constructor(val numbers: List<Int>, val suffix: String)
 data class ReleaseAsset(
     val name: String,
     val sizeBytes: Long,
-    /** The API address: works with and without an access token, and redirects to the file. */
-    val apiUrl: String,
+    /** The public download address, which redirects to the file. */
+    val downloadUrl: String,
     /** Lower-case SHA-256 as reported by GitHub, when it reports one. */
     val sha256: String?,
 )
@@ -125,14 +125,6 @@ object UpdateRules {
      */
     fun sameSigners(installed: Set<String>, candidate: Set<String>): Boolean =
         installed.isNotEmpty() && installed.map { it.lowercase() }.toSet() == candidate.map { it.lowercase() }.toSet()
-
-    private val TOKEN_FORMAT = Regex("[A-Za-z0-9_-]{20,255}")
-
-    /**
-     * Whether [text] could be a GitHub access token. The text goes into an HTTP header, so
-     * anything with spaces, line breaks or other punctuation is refused outright.
-     */
-    fun isPlausibleToken(text: String): Boolean = TOKEN_FORMAT.matches(text)
 
     /** Release notes shortened to a screenful, cut at a line end. */
     fun shortNotes(body: String?): String {

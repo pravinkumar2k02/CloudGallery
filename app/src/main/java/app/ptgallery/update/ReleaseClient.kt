@@ -23,12 +23,11 @@ import kotlinx.serialization.json.Json
 sealed interface FetchResult {
     data class Found(val release: ReleaseInfo) : FetchResult
 
-    /** No published release; a private repository answers the same way to a caller without access. */
+    /** No published release. */
     data object NoRelease : FetchResult
 
     /** A release exists but has no APK this app can install. */
     data class NoApk(val tag: String) : FetchResult
-    data object BadToken : FetchResult
     data object RateLimited : FetchResult
     data class Failed(val message: String) : FetchResult
 }
@@ -60,15 +59,15 @@ private data class ReleaseJson(
 private data class AssetJson(
     val name: String,
     val size: Long = 0,
-    val url: String,
+    @SerialName("browser_download_url") val url: String,
     val state: String? = null,
     val digest: String? = null,
 )
 
 /**
- * Talks to the GitHub Releases API with nothing but the standard library. The optional access
- * token is sent only to the host the request started at: a redirect to another host (GitHub's
- * file servers) is followed without it, because those addresses are already signed.
+ * Reads the public GitHub Releases API with nothing but the standard library. Requests are
+ * anonymous: no account, key or cookie is ever sent. The file itself comes from its public
+ * download address, which doesn't count towards GitHub's hourly limit for API requests.
  */
 class ReleaseClient(
     private val repository: String,
@@ -78,18 +77,17 @@ class ReleaseClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
-    suspend fun latest(token: String?): FetchResult = withContext(Dispatchers.IO) {
+    suspend fun latest(): FetchResult = withContext(Dispatchers.IO) {
         try {
-            open("$apiBase/repos/$repository/releases/latest", token, "application/vnd.github+json").use { response ->
+            open("$apiBase/repos/$repository/releases/latest", "application/vnd.github+json").use { response ->
                 when (response.code) {
                     HttpURLConnection.HTTP_OK -> parse(response.readText(MAX_JSON_BYTES))
                     HttpURLConnection.HTTP_NOT_FOUND -> FetchResult.NoRelease
-                    HttpURLConnection.HTTP_UNAUTHORIZED -> FetchResult.BadToken
                     HttpURLConnection.HTTP_FORBIDDEN, TOO_MANY_REQUESTS ->
                         if (response.header("X-RateLimit-Remaining") == "0" || response.code == TOO_MANY_REQUESTS) {
                             FetchResult.RateLimited
                         } else {
-                            FetchResult.BadToken
+                            FetchResult.Failed("GitHub refused the request. Try again in a while.")
                         }
 
                     else -> FetchResult.Failed("GitHub answered with error ${response.code}.")
@@ -112,7 +110,7 @@ class ReleaseClient(
             .filter { it.state == null || it.state == "uploaded" }
             .map { ReleaseAsset(it.name, it.size, it.url, UpdateRules.digestOf(it.digest)) }
         val apk = UpdateRules.pickApk(assets, version) ?: return FetchResult.NoApk(release.tagName.take(40))
-        if (!policy.allows(apk.apiUrl)) return FetchResult.Failed("The update address is not one this app trusts.")
+        if (!policy.allows(apk.downloadUrl)) return FetchResult.Failed("The update address is not one this app trusts.")
         return FetchResult.Found(
             ReleaseInfo(
                 tag = release.tagName,
@@ -132,7 +130,6 @@ class ReleaseClient(
      */
     suspend fun download(
         asset: ReleaseAsset,
-        token: String?,
         target: File,
         onProgress: (received: Long, total: Long) -> Unit,
     ): DownloadResult = withContext(Dispatchers.IO) {
@@ -141,12 +138,12 @@ class ReleaseClient(
             target.parentFile?.mkdirs()
             val digest = MessageDigest.getInstance("SHA-256")
             var received = 0L
-            open(asset.apiUrl, token, "application/octet-stream").use { response ->
+            open(asset.downloadUrl, "application/octet-stream").use { response ->
                 if (response.code != HttpURLConnection.HTTP_OK) {
                     return@withContext DownloadResult.Failed(
                         when (response.code) {
                             HttpURLConnection.HTTP_NOT_FOUND -> "GitHub no longer has this file. Check again for updates."
-                            HttpURLConnection.HTTP_UNAUTHORIZED, HttpURLConnection.HTTP_FORBIDDEN -> "GitHub refused the download. Check the access token."
+                            HttpURLConnection.HTTP_FORBIDDEN, TOO_MANY_REQUESTS -> "GitHub refused the download. Try again in a while."
                             else -> "GitHub answered with error ${response.code}."
                         },
                     )
@@ -214,10 +211,9 @@ class ReleaseClient(
         override fun close() = connection.disconnect()
     }
 
-    /** Opens [start], following redirects by hand so that every hop is checked and the token stays home. */
-    private fun open(start: String, token: String?, accept: String): Response {
+    /** Opens [start], following redirects by hand so that every hop is checked. */
+    private fun open(start: String, accept: String): Response {
         var url = start
-        var sendToken = token != null
         repeat(MAX_REDIRECTS + 1) {
             if (!policy.allows(url)) throw BlockedAddress()
             val connection = URL(url).openConnection() as HttpURLConnection
@@ -227,7 +223,6 @@ class ReleaseClient(
             connection.setRequestProperty("Accept", accept)
             connection.setRequestProperty("User-Agent", userAgent)
             connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            if (sendToken && token != null) connection.setRequestProperty("Authorization", "Bearer $token")
             val code = try {
                 connection.responseCode
             } catch (e: IOException) {
@@ -238,9 +233,7 @@ class ReleaseClient(
             val location = connection.getHeaderField("Location")
             connection.disconnect()
             if (location.isNullOrBlank()) throw IOException("redirect without an address")
-            val next = URL(URL(url), location).toString()
-            if (URL(next).host != URL(url).host) sendToken = false
-            url = next
+            url = URL(URL(url), location).toString()
         }
         throw IOException("too many redirects")
     }

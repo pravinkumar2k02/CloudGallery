@@ -23,10 +23,9 @@ request, your IP address, which GitHub can see. It does not include anything abo
 your Telegram account or your backup. Downloading an update fetches the APK from GitHub and
 nothing is installed without your confirmation.
 
-If you add a GitHub access token (only needed while the repository is private), it is stored
-encrypted on this phone, sent only to `api.github.com` and never to the file servers GitHub
-redirects to, and you can remove it at any time. GitHub's own privacy statement applies to
-these requests.
+No GitHub account or key is used or sent. Versions 1.9.0 to 1.10.2 could store a GitHub access
+token, for the time the repository was private; 1.10.3 erases it when it starts. GitHub's own
+privacy statement applies to these requests.
 
 ## What stays on your phone
 
