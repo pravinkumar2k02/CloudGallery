@@ -2,11 +2,13 @@
 
 use super::style;
 use crate::app::{
-    App, ChatPicker, CredentialsForm, LoginForm, LoginStage, Problem, Screen, SecretKind, UnlockForm,
+    App, AppLockForm, ChatPicker, CredentialsForm, LoginForm, LoginStage, Problem, Screen, SecretKind, UnlockForm,
 };
 use eframe::egui::{self, RichText};
 
 enum Action {
+    EnterPassword(String),
+    EraseAndStartOver,
     ChooseTelegram,
     ChooseFolder,
     BackToWelcome,
@@ -56,6 +58,7 @@ fn error_line(ui: &mut egui::Ui, error: &Option<String>) {
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     let mut action = None;
     match &mut app.screen {
+        Screen::AppLock(form) => app_lock(ui, form, &mut action),
         Screen::Welcome => welcome(ui, &mut action),
         Screen::Credentials(form) => credentials(ui, form, &mut action),
         Screen::Login(form) => login(ui, form, &mut action),
@@ -90,6 +93,14 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
 
 fn perform(app: &mut App, action: Action) {
     match action {
+        Action::EnterPassword(password) => {
+            if let Screen::AppLock(form) = &mut app.screen {
+                form.busy = true;
+                form.error = None;
+            }
+            app.enter_password(password);
+        }
+        Action::EraseAndStartOver => app.erase_and_start_over(),
         Action::ChooseTelegram => app.choose_telegram(),
         Action::ChooseFolder => {
             if let Some(path) = rfd::FileDialog::new().set_title("Choose the folder with the .ptg files").pick_folder() {
@@ -140,6 +151,58 @@ fn perform(app: &mut App, action: Action) {
             app.load_chats();
         }
     }
+}
+
+fn app_lock(ui: &mut egui::Ui, form: &mut AppLockForm, action: &mut Option<Action>) {
+    column(ui, 440.0, |ui| {
+        heading(ui, "🔒 Cloud Gallery is locked");
+        if form.forgot {
+            ui.label("The password can't be recovered, but you can start over on this PC.");
+            dim(ui, "This erases what the program saved here: the Telegram sign-in, the remembered key, the file list, the thumbnails and the password. Your backup and your phone are not touched.");
+            dim(ui, "Afterwards, sign in to Telegram again and enter your backup's passphrase or recovery key. Make sure you have it first. The old sign-in stays listed in Telegram under Settings > Devices, where you can end it.");
+            error_line(ui, &form.error);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Back").clicked() {
+                    form.forgot = false;
+                    form.error = None;
+                }
+                if ui.button(RichText::new("Erase and start over").color(style::ERROR)).clicked() {
+                    *action = Some(Action::EraseAndStartOver);
+                }
+            });
+            return;
+        }
+        dim(ui, "Enter the password you set for this program.");
+        ui.add_space(6.0);
+        let mut submit = false;
+        ui.add_enabled_ui(!form.busy, |ui| {
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut form.text).password(!form.show).hint_text("password").desired_width(f32::INFINITY),
+            );
+            submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if !submit && !edit.has_focus() && form.text.is_empty() {
+                edit.request_focus();
+            }
+            ui.checkbox(&mut form.show, "Show what I type");
+            submit |= ui.add(style::primary("Open")).clicked();
+        });
+        if form.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                dim(ui, "Checking…");
+            });
+        }
+        error_line(ui, &form.error);
+        if submit && !form.text.is_empty() && !form.busy {
+            *action = Some(Action::EnterPassword(form.text.clone()));
+        }
+        ui.add_space(4.0);
+        if !form.busy && ui.link("Forgot password?").clicked() {
+            form.forgot = true;
+            form.error = None;
+        }
+    });
 }
 
 fn welcome(ui: &mut egui::Ui, action: &mut Option<Action>) {

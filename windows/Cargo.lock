@@ -414,9 +414,10 @@ dependencies = [
 
 [[package]]
 name = "cloudgallery-viewer"
-version = "1.10.3"
+version = "1.11.0"
 dependencies = [
  "eframe",
+ "getrandom 0.3.4",
  "image",
  "log",
  "ptg-core",
@@ -2689,7 +2690,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "ptg-core"
-version = "1.10.3"
+version = "1.11.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2708,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "ptg-telegram"
-version = "1.10.3"
+version = "1.11.0"
 dependencies = [
  "grammers-client",
  "grammers-session",

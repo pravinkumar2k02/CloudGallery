@@ -29,8 +29,8 @@ android {
         applicationId = "app.ptgallery"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.10.3"
+        versionCode = 17
+        versionName = "1.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

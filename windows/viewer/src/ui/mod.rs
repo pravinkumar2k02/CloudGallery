@@ -16,6 +16,10 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
     match app.screen {
         Screen::Gallery if app.viewer.is_some() => viewer::draw(app, ui),
         Screen::Gallery => gallery::draw(app, ui),
+        Screen::AppLock(_) => {
+            // Nothing else is drawn: messages and progress windows can name files.
+            return setup::draw(app, ui);
+        }
         _ => setup::draw(app, ui),
     }
     settings::draw(app, ui.ctx());

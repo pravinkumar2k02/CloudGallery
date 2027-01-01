@@ -44,18 +44,6 @@ pub fn unprotect(sealed: &[u8]) -> io::Result<Vec<u8>> {
     Ok(take(output))
 }
 
-/// [`ptg_telegram::Protector`] backed by DPAPI.
-pub struct Dpapi;
-
-impl ptg_telegram::Protector for Dpapi {
-    fn protect(&self, plain: &[u8]) -> io::Result<Vec<u8>> {
-        protect(plain)
-    }
-    fn unprotect(&self, sealed: &[u8]) -> io::Result<Vec<u8>> {
-        unprotect(sealed)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

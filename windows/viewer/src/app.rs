@@ -1,12 +1,12 @@
 //! Application state, the login → scan → unlock → gallery flow, and event handling.
 
 use crate::{
+    applock::{self, PasswordError, PasswordTask},
     config::{DataDir, Settings, SourceChoice},
     error::{AppError, Res},
     jobs::{self, Event, Jobs, ThumbOutcome},
     library::{self, CatalogRef, Item, Library, Reading, Stage},
     saved::{self, Saver},
-    secure::Dpapi,
     source::{FileEntry, Source},
     thumbs::{self, ThumbCache},
     ui::{gallery::Gallery, viewer::Viewer},
@@ -27,6 +27,8 @@ use std::{
 
 /// What the window shows.
 pub enum Screen {
+    /// The program's own password is asked for; nothing saved is read before it.
+    AppLock(AppLockForm),
     /// Choose where backups come from.
     Welcome,
     /// Telegram application credentials.
@@ -43,6 +45,48 @@ pub enum Screen {
     Gallery,
     /// Something went wrong that needs a decision.
     Problem(Problem),
+}
+
+/// The program's own password being typed to open it.
+#[derive(Default)]
+pub struct AppLockForm {
+    pub text: String,
+    pub show: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The explanation for a forgotten password is shown.
+    pub forgot: bool,
+}
+
+/// The program's own password being set, changed or turned off in the settings.
+pub struct PasswordForm {
+    pub task: PasswordTask,
+    pub current: String,
+    pub new: String,
+    pub repeat: String,
+    pub show: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl PasswordForm {
+    pub fn new(task: PasswordTask) -> Self {
+        Self { task, current: String::new(), new: String::new(), repeat: String::new(), show: false, busy: false, error: None }
+    }
+
+    /// What is wrong with what was typed, before anything is checked or saved.
+    pub fn problem(&self) -> Option<String> {
+        if self.task != PasswordTask::Set && self.current.is_empty() {
+            return Some("Enter the current password.".into());
+        }
+        if self.task == PasswordTask::Remove {
+            return None;
+        }
+        if self.new.chars().count() < applock::MIN_LENGTH {
+            return Some(format!("Use at least {} characters for the new password.", applock::MIN_LENGTH));
+        }
+        (self.new != self.repeat).then(|| "The two new passwords are not the same.".into())
+    }
 }
 
 /// Telegram credentials being typed.
@@ -214,6 +258,8 @@ pub struct App {
     from_saved: bool,
     saver: Arc<Saver>,
     pub show_settings: bool,
+    /// The program's password being set, changed or turned off in the settings window.
+    pub password_form: Option<PasswordForm>,
     pub info_open: bool,
     pub next_token: u64,
     remember_after_unlock: bool,
@@ -292,13 +338,18 @@ impl App {
             from_saved: false,
             saver: Arc::default(),
             show_settings: false,
+            password_form: None,
             info_open: false,
             next_token: 1,
             remember_after_unlock: false,
             #[cfg(debug_assertions)]
             test_hooks_pending: false,
         };
-        app.start();
+        if app.data.lock().is_locked() {
+            app.screen = Screen::AppLock(AppLockForm::default());
+        } else {
+            app.start();
+        }
         app
     }
 
@@ -318,7 +369,8 @@ impl App {
             }
             SourceChoice::Telegram => {
                 if !self.open_saved() {
-                    self.connect_telegram();
+                    // Still connected when the window was only locked.
+                    if self.telegram.is_some() { self.begin_scan(false) } else { self.connect_telegram() }
                 }
             }
         }
@@ -372,7 +424,108 @@ impl App {
     fn telegram_client(&self) -> Option<Arc<TelegramClient>> {
         let (api_id, api_hash) = (self.settings.api_id?, self.data.load_api_hash()?);
         let _inside_runtime = self.jobs.runtime.enter();
-        Some(Arc::new(TelegramClient::connect(&ApiCredentials { api_id, api_hash }, &self.data.session_file(), Arc::new(Dpapi))))
+        Some(Arc::new(TelegramClient::connect(&ApiCredentials { api_id, api_hash }, &self.data.session_file(), Arc::new(self.data.lock().clone()))))
+    }
+
+    // ---------------------------------------------------------------- the program's own password
+
+    /// Checks the password typed on the lock screen.
+    pub fn enter_password(&mut self, password: String) {
+        let data = self.data.clone();
+        self.jobs.blocking(move |jobs| jobs.send(Event::AppUnlocked(data.enter_password(&password))));
+    }
+
+    fn on_app_unlocked(&mut self, result: Result<(), PasswordError>) {
+        let Screen::AppLock(form) = &mut self.screen else { return };
+        match result {
+            Ok(()) => {
+                self.screen = Screen::Welcome;
+                self.start();
+            }
+            Err(error) => {
+                form.busy = false;
+                form.text.clear();
+                form.error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Sets, changes or turns off the password, as filled in in the settings.
+    pub fn submit_password_form(&mut self) {
+        let Some(form) = &mut self.password_form else { return };
+        form.error = form.problem();
+        if form.error.is_some() || form.busy {
+            return;
+        }
+        form.busy = true;
+        let (data, task, current, new) = (self.data.clone(), form.task, form.current.clone(), form.new.clone());
+        self.jobs.blocking(move |jobs| {
+            let result = match task {
+                PasswordTask::Set => data.set_password(&new),
+                PasswordTask::Change => data.change_password(&current, &new),
+                PasswordTask::Remove => data.remove_password(&current),
+            };
+            jobs.send(Event::AppPassword(result.map(|()| task)));
+        });
+    }
+
+    fn on_app_password(&mut self, result: Result<PasswordTask, PasswordError>) {
+        match result {
+            Ok(task) => {
+                self.password_form = None;
+                self.toast(
+                    match task {
+                        PasswordTask::Set => "Password set. It is asked for whenever Cloud Gallery opens.",
+                        PasswordTask::Change => "Password changed",
+                        PasswordTask::Remove => "Password turned off",
+                    },
+                    false,
+                );
+            }
+            Err(error) => match &mut self.password_form {
+                Some(form) => {
+                    form.busy = false;
+                    form.error = Some(error.to_string());
+                }
+                None => self.toast(error.to_string(), true),
+            },
+        }
+    }
+
+    /// For a forgotten password: erases what is saved on this PC and starts from the beginning.
+    /// The backup is not touched.
+    pub fn erase_and_start_over(&mut self) {
+        self.cancel_uploading();
+        self.cancel_saving();
+        if let Some(client) = self.telegram.take() {
+            self.jobs.spawn(async move {
+                let _ = client.sign_out().await;
+            });
+        }
+        self.saver.forget(&self.data);
+        match self.data.erase() {
+            Ok(()) => {
+                self.settings = Settings::default();
+                self.reset_session_state();
+                self.screen = Screen::Welcome;
+            }
+            Err(error) => {
+                if let Screen::AppLock(form) = &mut self.screen {
+                    form.error = Some(format!("Not everything could be erased: {error}"));
+                }
+            }
+        }
+    }
+
+    /// Keeps the key of the open backup on this PC, or forgets it.
+    pub fn set_remember_unlock(&mut self, remember: bool) {
+        if !remember {
+            self.data.forget_vault_key();
+        } else if let Some(Err(error)) = self.vault.as_ref().map(|vault| self.data.remember_vault_key(vault)) {
+            return self.toast(format!("Could not remember the key: {error}"), true);
+        }
+        self.settings.remember_unlock = remember;
+        self.save_settings();
     }
 
     // ---------------------------------------------------------------- helpers
@@ -748,9 +901,17 @@ impl App {
         }
     }
 
-    /// Locks the vault and asks for the secret again.
+    /// Closes the gallery until the program's password is entered or, without one, locks the vault
+    /// and asks for its secret again.
     pub fn lock(&mut self) {
         self.upload_draft = None;
+        if self.data.lock().is_on() {
+            self.reset_session_state();
+            self.reset_thumbs();
+            self.password_form = None;
+            self.screen = Screen::AppLock(AppLockForm::default());
+            return;
+        }
         self.data.forget_vault_key();
         self.settings.remember_unlock = false;
         self.save_settings();
@@ -1019,7 +1180,13 @@ impl App {
     // ---------------------------------------------------------------- events
 
     fn handle(&mut self, ctx: &egui::Context, event: Event) {
+        // Work that was still running when the window was locked must not open it again.
+        if matches!(self.screen, Screen::AppLock(_)) && !event.concerns_a_locked_window() {
+            return;
+        }
         match event {
+            Event::AppUnlocked(result) => self.on_app_unlocked(result),
+            Event::AppPassword(result) => self.on_app_password(result),
             Event::Authorized(Ok(true)) => self.after_sign_in(),
             Event::Authorized(Ok(false)) => {
                 self.screen = Screen::Login(LoginForm {
@@ -1514,5 +1681,45 @@ mod wait_words_tests {
         assert_eq!(wait_words(Duration::from_millis(400)), "1 s");
         assert_eq!(wait_words(Duration::from_secs(119)), "2 minutes");
         assert_eq!(wait_words(Duration::from_secs(600)), "11 minutes");
+    }
+}
+
+#[cfg(test)]
+mod password_form_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_complete_form_is_carried_out() {
+        let filled = |task, current: &str, new: &str, repeat: &str| {
+            let mut form = PasswordForm::new(task);
+            (form.current, form.new, form.repeat) = (current.into(), new.into(), repeat.into());
+            form.problem()
+        };
+        assert!(filled(PasswordTask::Set, "", "", "").is_some());
+        assert!(filled(PasswordTask::Set, "", "abc", "abc").unwrap().contains("at least 4"));
+        assert!(filled(PasswordTask::Set, "", "abcd", "abce").unwrap().contains("not the same"));
+        assert_eq!(filled(PasswordTask::Set, "", "abcd", "abcd"), None);
+        assert!(filled(PasswordTask::Change, "", "abcd", "abcd").unwrap().contains("current"));
+        assert_eq!(filled(PasswordTask::Change, "old1", "abcd", "abcd"), None);
+        assert!(filled(PasswordTask::Remove, "", "", "").is_some());
+        assert_eq!(filled(PasswordTask::Remove, "old1", "", ""), None);
+    }
+
+    #[test]
+    fn results_from_the_closed_gallery_cannot_open_a_locked_window() {
+        // Each of these would replace the screen that asks for the password.
+        for event in [
+            Event::Authorized(Ok(true)),
+            Event::Authorized(Ok(false)),
+            Event::SignInChecked(Ok(false)),
+            Event::Scanned(Ok(Vec::new())),
+            Event::Chats(Ok(Vec::new())),
+            Event::Library(Err(AppError::msg("x"))),
+            Event::Unlocked(Ok(VaultKey::new([1; 16], [2; 32]))),
+        ] {
+            assert!(!event.concerns_a_locked_window());
+        }
+        assert!(Event::AppUnlocked(Ok(())).concerns_a_locked_window());
+        assert!(Event::AppPassword(Ok(PasswordTask::Set)).concerns_a_locked_window());
     }
 }

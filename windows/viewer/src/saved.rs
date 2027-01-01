@@ -5,14 +5,12 @@
 //! file is protected for the Windows user, like the sign-in.
 
 use crate::{
-    config::{DataDir, write_atomic},
-    secure,
+    config::DataDir,
     source::{FileEntry, SavedEntry},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
-    path::PathBuf,
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -32,10 +30,6 @@ struct Record {
     entry: SavedEntry,
     /// Length of the kept bytes that follow the index for this file.
     kept: Option<u64>,
-}
-
-fn path(data: &DataDir) -> PathBuf {
-    data.path().join("file-list.bin")
 }
 
 fn encode(chat: i64, files: &[FileEntry]) -> io::Result<Vec<u8>> {
@@ -76,8 +70,8 @@ fn decode(bytes: &[u8], chat: i64) -> Option<Vec<FileEntry>> {
 
 /// The saved list for `chat`, if there is one that can be read.
 pub fn load(data: &DataDir, chat: i64) -> Option<Vec<FileEntry>> {
-    let sealed = fs::read(path(data)).ok()?;
-    decode(&secure::unprotect(&sealed).ok()?, chat)
+    let sealed = fs::read(data.list_file()).ok()?;
+    decode(&data.lock().open(&sealed).ok()?, chat)
 }
 
 /// Keeps writes of the list in order when they run on background threads.
@@ -99,7 +93,7 @@ impl Saver {
         if ticket <= *written {
             return Ok(());
         }
-        write_atomic(&path(data), &secure::protect(&encode(chat, files)?)?)?;
+        data.lock().store(&data.list_file(), &encode(chat, files)?)?;
         *written = ticket;
         Ok(())
     }
@@ -109,13 +103,14 @@ impl Saver {
         let ticket = self.ticket();
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         *written = ticket;
-        let _ = fs::remove_file(path(data));
+        let _ = fs::remove_file(data.list_file());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn entry(name: &str, kept: Option<&[u8]>) -> FileEntry {
         let saved = SavedEntry::Path { name: name.into(), size: 100, date: 5, path: PathBuf::from("Z:/gone").join(name) };
@@ -146,7 +141,7 @@ mod tests {
         saver.save(stale, &data, -100, &files).unwrap();
         assert!(load(&data, -100).is_none());
 
-        fs::write(path(&data), b"nonsense").unwrap();
+        fs::write(data.list_file(), b"nonsense").unwrap();
         assert!(load(&data, -100).is_none());
         let _ = fs::remove_dir_all(data.path());
     }

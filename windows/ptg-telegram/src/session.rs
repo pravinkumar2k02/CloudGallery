@@ -20,6 +20,17 @@ pub trait Protector: Send + Sync + 'static {
     fn protect(&self, plain: &[u8]) -> io::Result<Vec<u8>>;
     /// Reverses [`Protector::protect`].
     fn unprotect(&self, sealed: &[u8]) -> io::Result<Vec<u8>>;
+    /// Protects `plain` and writes it to `path` through a temporary file, so a crash never leaves
+    /// half a file.
+    fn store(&self, path: &Path, plain: &[u8]) -> io::Result<()> {
+        let sealed = self.protect(plain)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("tmp");
+        std::fs::write(&temporary, sealed)?;
+        std::fs::rename(&temporary, path)
+    }
 }
 
 /// Stores the bytes unchanged; for tests only.
@@ -105,17 +116,7 @@ impl FileSession {
             peers: data.peer_infos.values().cloned().collect(),
             updates_state: data.updates_state.clone(),
         };
-        let result = serde_json::to_vec(&stored)
-            .map_err(io::Error::other)
-            .and_then(|plain| self.protector.protect(&plain))
-            .and_then(|sealed| {
-                if let Some(parent) = self.path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                let temporary = self.path.with_extension("tmp");
-                std::fs::write(&temporary, sealed)?;
-                std::fs::rename(&temporary, &self.path)
-            });
+        let result = serde_json::to_vec(&stored).map_err(io::Error::other).and_then(|plain| self.protector.store(&self.path, &plain));
         if let Err(error) = result {
             log::warn!("could not save the Telegram session: {error}");
         }

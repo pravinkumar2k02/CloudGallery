@@ -310,6 +310,15 @@ is trusted.
   unless *Keep this PC unlocked* is ticked. Derived keys are held in buffers that are zeroised
   when dropped; the text typed into a box passes through ordinary UI memory, as in any program.
   DPAPI protects against other accounts and copied files, not against malware running as you.
+* **Optional password for the program** (from 1.11.0). A random 256-bit key encrypts (AES-256-GCM)
+  the Telegram session, the *api_hash*, the remembered vault key and the file list, inside the
+  DPAPI protection; that key is stored only encrypted under one derived from the password with
+  Argon2id (64 MiB, 3 passes, random salt). Nothing is read or connected before the password.
+  Deleting or swapping the password file leaves the saved files unreadable, and a damaged one
+  keeps the program locked. *Lock now* closes the gallery but keeps the key in memory until the
+  program exits. The password does not change the backup, and it doesn't protect against malware
+  running as you, or someone guessing a short password on a copy of both the files and your
+  Windows account.
 * **Read only.** The Telegram client searches the chat and downloads files; it has no upload,
   edit or delete calls. *Sign out* ends this PC's session.
 * **Video** is streamed from the decrypting reader into Windows' media engine through an in-memory

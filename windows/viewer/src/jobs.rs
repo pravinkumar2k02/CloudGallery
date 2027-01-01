@@ -2,6 +2,7 @@
 //! threads and report back through [`Event`]s.
 
 use crate::{
+    applock::{PasswordError, PasswordTask},
     error::{AppError, Res},
     images,
     library::{Item, Library, LiveUpdate, Stage},
@@ -27,8 +28,30 @@ use std::{
 };
 use tokio::runtime::{Handle, Runtime};
 
+impl Event {
+    /// Whether the event matters while the program's password is being asked for: the answer to the
+    /// password, and the progress of uploads and copies, which carry on. Everything else belongs to
+    /// the gallery that was closed.
+    pub fn concerns_a_locked_window(&self) -> bool {
+        matches!(
+            self,
+            Event::AppUnlocked(_)
+                | Event::AppPassword(_)
+                | Event::UploadProgress(_)
+                | Event::Uploaded(_)
+                | Event::SaveProgress { .. }
+                | Event::SavedMany(_)
+                | Event::Saved(_)
+        )
+    }
+}
+
 /// Results of background work.
 pub enum Event {
+    /// The program's own password was checked (at the start, or after locking).
+    AppUnlocked(Result<(), PasswordError>),
+    /// The program's own password was set, changed or turned off in the settings.
+    AppPassword(Result<PasswordTask, PasswordError>),
     /// Telegram connection state after starting.
     Authorized(Res<bool>),
     /// Result of requesting a login code.

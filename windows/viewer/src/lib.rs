@@ -1,6 +1,7 @@
 //! Cloud Gallery for Windows: opens the photos and videos that the Android app backed up.
 
 pub mod app;
+pub mod applock;
 pub mod config;
 pub mod error;
 pub mod exif;

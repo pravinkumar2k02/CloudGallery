@@ -4,7 +4,7 @@
 //! application can be carried on a USB stick. If that folder is not writable (for example when the
 //! program sits in `C:\Program Files`), it falls back to the user's local application data.
 
-use crate::secure;
+use crate::applock::{AppLock, PasswordError};
 use ptg_core::VaultKey;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -63,6 +63,7 @@ impl Default for Settings {
 #[derive(Clone, Debug)]
 pub struct DataDir {
     root: PathBuf,
+    lock: AppLock,
 }
 
 fn writable(dir: &Path) -> bool {
@@ -79,26 +80,25 @@ impl DataDir {
     pub fn locate() -> Self {
         if let Some(custom) = std::env::var_os("CLOUDGALLERY_DATA") {
             let root = PathBuf::from(custom);
-            let _ = fs::create_dir_all(&root);
-            return Self { root };
+            return Self::at(root);
         }
         if let Some(beside) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("data")))
             && writable(&beside)
         {
-            return Self { root: beside };
+            return Self::at(beside);
         }
         let fallback = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir)
             .join("CloudGallery");
-        let _ = fs::create_dir_all(&fallback);
-        Self { root: fallback }
+        Self::at(fallback)
     }
 
-    /// Uses `root` as given (tests).
+    /// Uses `root` as given.
     pub fn at(root: PathBuf) -> Self {
         let _ = fs::create_dir_all(&root);
-        Self { root }
+        let lock = AppLock::new(root.join("app-password.json"));
+        Self { root, lock }
     }
 
     /// The folder itself.
@@ -109,6 +109,59 @@ impl DataDir {
     /// The Telegram session file.
     pub fn session_file(&self) -> PathBuf {
         self.root.join("telegram-session.bin")
+    }
+
+    /// The saved list of the backup's files.
+    pub fn list_file(&self) -> PathBuf {
+        self.root.join("file-list.bin")
+    }
+
+    fn api_hash_file(&self) -> PathBuf {
+        self.root.join("telegram-api-hash.bin")
+    }
+
+    /// The files the program's password protects.
+    fn protected_files(&self) -> [PathBuf; 4] {
+        [self.session_file(), self.api_hash_file(), self.list_file(), self.unlock_file()]
+    }
+
+    /// The program's password: whether there is one, and the protection of saved files.
+    pub fn lock(&self) -> &AppLock {
+        &self.lock
+    }
+
+    /// Opens the saved files with the program's password.
+    pub fn enter_password(&self, password: &str) -> Result<(), PasswordError> {
+        self.lock.unlock(password, &self.protected_files())
+    }
+
+    /// Asks for `password` from the next start on.
+    pub fn set_password(&self, password: &str) -> Result<(), PasswordError> {
+        self.lock.set(password, &self.protected_files())
+    }
+
+    /// Replaces the program's password.
+    pub fn change_password(&self, current: &str, new: &str) -> Result<(), PasswordError> {
+        self.lock.change(current, new)
+    }
+
+    /// Stops asking for a password.
+    pub fn remove_password(&self, current: &str) -> Result<(), PasswordError> {
+        self.lock.remove(current, &self.protected_files())
+    }
+
+    /// Erases everything the program saved here, and its password. For a forgotten password; the
+    /// backup itself is somewhere else and is not touched.
+    pub fn erase(&self) -> io::Result<()> {
+        // What the password protected goes first: if this stops half way, the password stays.
+        for file in self.protected_files().into_iter().chain([self.settings_file()]) {
+            match fs::remove_file(&file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+        }
+        self.clear_cache()?;
+        self.lock.reset()
     }
 
     /// Per-vault cache folder.
@@ -138,18 +191,18 @@ impl DataDir {
 
     /// The saved Telegram `api_hash`.
     pub fn load_api_hash(&self) -> Option<String> {
-        let sealed = fs::read(self.root.join("telegram-api-hash.bin")).ok()?;
-        String::from_utf8(secure::unprotect(&sealed).ok()?).ok()
+        let sealed = fs::read(self.api_hash_file()).ok()?;
+        String::from_utf8(self.lock.open(&sealed).ok()?).ok()
     }
 
     /// Saves the Telegram `api_hash` protected by Windows.
     pub fn save_api_hash(&self, api_hash: &str) -> io::Result<()> {
-        write_atomic(&self.root.join("telegram-api-hash.bin"), &secure::protect(api_hash.as_bytes())?)
+        self.lock.store(&self.api_hash_file(), api_hash.as_bytes())
     }
 
     /// Forgets the saved Telegram credentials and session.
     pub fn forget_telegram(&self) {
-        let _ = fs::remove_file(self.root.join("telegram-api-hash.bin"));
+        let _ = fs::remove_file(self.api_hash_file());
         let _ = fs::remove_file(self.session_file());
     }
 
@@ -162,15 +215,15 @@ impl DataDir {
         let mut plain = Vec::with_capacity(48);
         plain.extend_from_slice(vault.id());
         plain.extend_from_slice(&vault.export_master_key());
-        let sealed = secure::protect(&plain);
+        let result = self.lock.store(&self.unlock_file(), &plain);
         zeroize::Zeroize::zeroize(&mut plain);
-        write_atomic(&self.unlock_file(), &sealed?)
+        result
     }
 
     /// The remembered vault key, if one was saved.
     pub fn remembered_vault_key(&self) -> Option<VaultKey> {
         let sealed = fs::read(self.unlock_file()).ok()?;
-        let mut plain = secure::unprotect(&sealed).ok()?;
+        let mut plain = self.lock.open(&sealed).ok()?;
         let key = (plain.len() == 48).then(|| {
             let id: [u8; 16] = plain[..16].try_into().expect("16 bytes");
             let master: [u8; 32] = plain[16..].try_into().expect("32 bytes");

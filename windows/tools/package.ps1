@@ -105,6 +105,8 @@ Delete the exe and that folder to remove it completely.
    files on the window) adds pictures and videos from this PC to the backup: they are
    encrypted here and sent to the same place. The phone lists them by itself (app version
    1.10.0 or newer), or after Restore > Recovery scan.
+5. To have the program ask for a password of its own when it opens: Settings > Security >
+   Set a password. It is separate from your backup's passphrase.
 
 It never changes or deletes anything that is already in your backup.
 

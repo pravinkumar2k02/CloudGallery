@@ -46,6 +46,16 @@ edits and deletions when it has written a new index. The passphrase is asked for
 unless you tick *Keep this PC unlocked*. *Settings → Reload the backup* reads everything again,
 with the loading screens.
 
+**A password for the program** (from 1.11.0). *Settings → Security → Set a password…* makes the
+program ask for a password of its own each time it opens. Nothing saved is read and Telegram is
+not contacted before it is entered. Tick *Keep this PC unlocked* as well to be asked for this
+password only; without it, the backup's passphrase is asked for after the password. *Lock now*
+closes the gallery until the password is entered again. Changing it or turning it off needs the
+current one. It is only for this program on this PC and is not your backup's passphrase.
+**If you forget it**, *Forgot password?* erases what the program saved on this PC and starts from
+the beginning: you sign in to Telegram again and enter the passphrase or recovery key. The backup
+is not touched.
+
 | In the viewer | |
 |---|---|
 | Open | Click a thumbnail |
@@ -150,11 +160,15 @@ set `CLOUDGALLERY_DATA` to choose another). *Settings → Open data folder* show
 | `file-list.bin` | Where the backup's files are in Telegram, with the index as the phone encrypted it; protected with DPAPI |
 | `cache\<vault id>\` | Thumbnails, encrypted with a key derived from your vault key |
 | `remembered-vault-key.bin` | Only if you tick *Keep this PC unlocked*; protected with DPAPI |
+| `app-password.json` | Only if you set a password for the program: what is needed to check it, not the password |
 
 The *api_hash*, the Telegram session and the remembered key are protected with DPAPI, which
 ties them to your Windows account. That stops other users and a copied data folder, but **not** malware or
-someone signed in as you; the same is true of the phone's protections. *Settings → Lock now* forgets the key at
-once, and deleting the `data` folder removes everything. The passphrase and recovery key are
+someone signed in as you; the same is true of the phone's protections. With a password set for the program,
+these files and the file list are also encrypted with a key that only the password opens, so someone at
+your unlocked PC can't read them either, not even by deleting `app-password.json` or by using an older
+version. It can't stop malware that watches you type it. Without a password, *Settings → Lock now* forgets the key at
+once; deleting the `data` folder removes everything. The passphrase and recovery key are
 never written anywhere unless you opt in with *Keep this PC unlocked*.
 
 Decrypted pictures and videos are kept in memory only. Videos are streamed through the decrypting

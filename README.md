@@ -408,6 +408,15 @@ switch. Android Data Saver is respected.
 Recorded on Windows 11 with JDK 21. Details and the 1.1.0 acceptance checklist are in
 [DELIVERY_REPORT.md](DELIVERY_REPORT.md).
 
+**1.11.0 (a password for the Windows program):** *Settings → Security* can set a password that
+the Windows program asks for when it opens. It also encrypts what the program saves on the PC, so
+deleting the password file doesn't open the gallery. 13 new Rust tests cover wrong passwords,
+changing it and turning it off, a deleted, swapped or damaged password file, a change that was
+interrupted, files written while the password changes, and a forgotten password. The steps were run
+in the real window on the demo backup; **not tried with a real Telegram sign-in**. *Keep this PC
+unlocked* can now also be switched on in the settings (ticking it there did nothing before). The phone
+app only got the new version number.
+
 **1.10.3 (updates without a GitHub key):** the repository is public, so *App updates* reads the
 newest release directly and downloads the APK from its public address. The access token field is
 gone, and a token saved by 1.9.0 to 1.10.2 is erased when the app starts. New tests check that no
@@ -451,8 +460,8 @@ app gained *Find files added from the PC*. After that release the Windows viewer
 (a finished upload shows a short popup instead of a window in the middle of the screen, unless
 something failed; thumbnails load up to 16 at a time from Telegram, with the next two screens
 fetched ahead and a pause while Telegram asks for patience; the zip in the release was rebuilt).
-The Rust workspace's 113 tests pass (`ptg-core` 33,
-`ptg-telegram` 16, viewer 64; one more `ptg-core` test is `#[ignore]`d because it regenerates
+The Rust workspace's 126 tests pass (`ptg-core` 33,
+`ptg-telegram` 16, viewer 77; one more `ptg-core` test is `#[ignore]`d because it regenerates
 fixtures) and `cargo clippy --workspace --all-targets` is clean. The phone app's 257 JVM tests
 (387 Kotlin tests in all: `core-common` 81, `core-crypto` 49 with 2 skipped as before) pass (12 new
 in 1.10.0's `NewUploadsTest`: a PC-style upload is listed with no secret, the parts
@@ -461,7 +470,7 @@ recorded size and SHA-256, a multi-part one only once its last part arrives, a s
 for a flood wait or a lost connection and carries on, another backup's files are left alone, and a file sent from the PC is listed by the time the open app looks again);
 `assembleDebug` and the signed `assembleRelease` build (which checks the dependency wiring),
 `apksigner` shows the release APK carries the same certificate as 1.9.0 (SHA-256 starting
-`6672edf4`; versionCode 16, versionName 1.10.3), and release lint has no errors (the same two old
+`6672edf4`; versionCode 17, versionName 1.11.0), and release lint has no errors (the same two old
 warnings). `RustWrittenFixtureTest` in `core-crypto` has the phone's own reader open and fully
 decrypt the `.ptg` parts the Rust writer produced, including multi-part and empty files.
 Run on Windows 11: selecting three pictures and saving them wrote the three files (the tests
