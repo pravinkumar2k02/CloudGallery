@@ -300,16 +300,16 @@ is trusted.
 ## The Windows viewer
 
 * **Same format, second implementation.** `windows/ptg-core` re-implements the `.ptg` reader and
-  writer in Rust. Every header, metadata block, chunk and trailer is authenticated before use; truncated,
-  reordered and swapped parts are rejected; limits on header size, KDF cost and chunk counts
+  writer in Rust. Every header, metadata block, chunk and trailer is authenticated before use;
+  truncated, reordered and swapped parts are rejected; limits on header size, KDF cost and chunk counts
   apply before anything is allocated. It is tested against fixtures written by the Kotlin code,
   and the Kotlin tests read the same fixtures. Parts written by the Rust code are opened and
   decrypted by the Kotlin code in a test.
 * **No secrets in plaintext on disk.** The Telegram session, the *api_hash* and an optionally
   remembered vault key are protected with Windows DPAPI (with an application-specific entropy
   value). Thumbnails are cached encrypted. Passphrases and recovery keys are written nowhere;
-  *Keep this PC unlocked* stores the vault key they unlock. Derived keys are held in buffers that are zeroised
-  when dropped; the text typed into a box passes through ordinary UI memory, as in any program.
+  *Keep this PC unlocked* stores the vault key they unlock. Derived keys are held in buffers
+  that are zeroised when dropped; the text typed into a box passes through ordinary UI memory, as in any program.
   DPAPI protects against other accounts and copied files, not against malware running as you.
 * **Optional password for the program** (from 1.11.0). A random 256-bit key encrypts (AES-256-GCM)
   the Telegram session, the *api_hash*, the remembered vault key and the file list, inside the
@@ -320,8 +320,8 @@ is trusted.
   program exits. The password does not change the backup, and it doesn't protect against malware
   running as you, or someone guessing a short password on a copy of both the files and your
   Windows account.
-* **Reads, and adds when asked.** The Telegram client searches the chat, downloads files and, from
-  1.10.0, uploads what you choose and confirm. Every part is encrypted on the PC before it is
+* **Reads, and adds when asked.** The Telegram client searches the chat, downloads files and
+  uploads what you choose and confirm. Every part is encrypted on the PC before it is
   sent, with its own new random data key wrapped by the vault key, and carries the same key
   slots, file name pattern and caption as the phone's parts. It writes no catalog. There are no
   calls that edit messages; the only delete call takes back parts sent for an upload that failed

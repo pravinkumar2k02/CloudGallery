@@ -100,8 +100,7 @@ choose Telegram as the source (opening a folder of files needs no network at all
 sees what it sees from the phone app, including client information: your API ID, the kind and
 version of Windows, a software version and your language.
 
-* **Uploading** (from 1.10.0) happens only when you choose pictures, videos or a folder and
-  confirm. Each file is encrypted on the PC first and sent to the chat or folder your backup is
+* **Uploading** happens only when you choose pictures, videos or a folder and confirm. Each file is encrypted on the PC first and sent to the chat or folder your backup is
   in. Inside the encryption are the file itself (including any location data in it), its name,
   dates and size, the album name you typed, and a small preview when one can be made. Your
   original files are not changed.
