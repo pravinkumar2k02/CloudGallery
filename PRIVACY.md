@@ -96,12 +96,29 @@ these deletion controls.
 
 The Windows program is a separate download and runs on your PC. It has no server of its own and
 no analytics. It talks to Telegram, using your own account and your own API ID, only when you
-choose Telegram as the source (opening a folder of files needs no network at all), and it only
-reads: it never uploads, edits or deletes anything. Your passphrase or recovery key is typed in
-on the PC, used there, and kept only if you tick *Keep this PC unlocked*, protected by your
-Windows account. Decrypted media stays in memory except for copies you choose to save. Thumbnails
-cached on disk are encrypted. Everything it stores lives in the `data` folder beside the program,
-which you can delete. See [windows/README.md](windows/README.md).
+choose Telegram as the source (opening a folder of files needs no network at all). Telegram then
+sees what it sees from the phone app, including client information: your API ID, the kind and
+version of Windows, a software version and your language.
+
+* **Uploading** (from 1.10.0) happens only when you choose pictures, videos or a folder and
+  confirm. Each file is encrypted on the PC first and sent to the chat or folder your backup is
+  in. Inside the encryption are the file itself (including any location data in it), its name,
+  dates and size, the album name you typed, and a small preview when one can be made. Your
+  original files are not changed.
+* **Deleting:** the program never edits or deletes anything that was already in your backup. It
+  deletes only what it has just sent itself, when that upload fails or you cancel it.
+* **Your passphrase and recovery key** are typed in on the PC and used there; they are never
+  saved. If you tick *Keep this PC unlocked*, the key they unlock is saved, protected by your
+  Windows account.
+* **What stays on the PC:** your Telegram session and API details, the list of your backup's
+  files, settings, and encrypted thumbnails. Decrypted media stays in memory except for copies
+  you choose to save. Everything the program stores lives in the `data` folder beside it, or in
+  your Windows account's local app data if it can't write there; you can delete it.
+* **Optional password** (from 1.11.0): with one set, the program shows nothing and doesn't
+  contact Telegram until you enter it, and the saved session, API hash, file list and key are
+  encrypted with it as well. *Forgot password?* erases what is saved on that PC, not your backup.
+
+See [windows/README.md](windows/README.md).
 
 ## Face data
 
